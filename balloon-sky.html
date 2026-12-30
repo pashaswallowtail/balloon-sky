@@ -5201,7 +5201,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     });
   }
 
-  function commentHtml(c, isReply) {
+  function commentHtml(c, isReply, p) {
     var liked = actorNow() && (c.likedBy || []).indexOf(actorNow()) >= 0;
     var h = '<div class="c-item" data-cid="' + esc(c.id) + '">' +
       '<button class="c-avbtn" data-prof="' + esc(c.uid || '') + '">' + avHTML(c.uid, c.name, c.color, 25, 'c-av') + '</button>' +
@@ -5215,12 +5215,45 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
             '<path d="M12.1 20.3 4.6 13a4.6 4.6 0 0 1 6.5-6.5l1 1 1-1a4.6 4.6 0 0 1 6.5 6.5l-7.5 7.3Z"/></svg>' +
             '<span>' + (c.likes || 0) + '</span></button>' +
           (isReply ? '' : '<button class="c-act" data-creply="' + esc(c.id) + '">Reply</button>') +
+          (canDeleteComment(c, p) ? '<button class="c-act bad" data-cdel="' + esc(c.id) + '">Delete</button>' : '') +
           '<span class="c-when">' + ago(c.t) + '</span>' +
         '</div>' +
         (isReply || !(c.replies || []).length ? '' :
-          '<div class="c-replies">' + c.replies.map(function (r) { return commentHtml(r, true); }).join('') + '</div>') +
+          '<div class="c-replies">' + c.replies.map(function (r) { return commentHtml(r, true, p); }).join('') + '</div>') +
       '</div></div>';
     return h;
+  }
+
+  /* a comment can be removed by the person who wrote it and by the person who
+     owns the balloon it hangs under */
+  function canDeleteComment(c, p) {
+    /* a visitor who has not written anything yet still owns what the session says */
+    var aid = actorNow() || (auth && auth.uid) || null;
+    if (!aid) return false;
+    if (c && c.uid === aid) return true;
+    return !!(p && p.uid === aid);
+  }
+  function deleteComment(p, cid) {
+    var hit = false;
+    function sweep(list) {
+      for (var i = (list || []).length - 1; i >= 0; i--) {
+        var c = list[i];
+        if (c.id === cid) { list.splice(i, 1); hit = true; continue; }
+        if (c.replies && c.replies.length && sweep(c.replies)) hit = true;
+      }
+      return hit;
+    }
+    sweep(p.comments);
+    /* the panel may be showing a copy of the balloon — remove it from the stored one too */
+    var canon = null;
+    for (var ci = 0; ci < db.posts.length; ci++) if (db.posts[ci].id === p.id) { canon = db.posts[ci]; break; }
+    if (canon && canon !== p) { if (sweep(canon.comments)) hit = true; canon.upd = Date.now(); }
+    if (!hit) return false;
+    p.upd = Date.now();
+    writeStore();
+    renderPostBody(p);
+    toast('Comment removed');
+    return true;
   }
 
   function meColor() { var u = me && db.users[me.id]; return (u && u.color) || state.accent; }
@@ -5329,6 +5362,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
         color: me ? meColor() : '#8aa6bd', text: v,
         t: Date.now(), likes: 0, likedBy: []
       });
+      p.upd = Date.now();
       writeStore();
       renderPostBody(p);
       chime(700, 0.5, 0.08);
@@ -5401,7 +5435,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     html += '<div class="comments">';
     html += '<div class="c-title">' + (p.comments.length ? p.comments.length + ' comment' + (p.comments.length > 1 ? 's' : '') : 'Comments') + '</div>';
     if (p.comments.length) {
-      p.comments.forEach(function (c) { html += commentHtml(c, false); });
+      p.comments.forEach(function (c) { html += commentHtml(c, false, p); });
     } else {
       html += '<div class="c-empty">No comments yet. Say something to lift this balloon.</div>';
     }
@@ -5424,6 +5458,18 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       if (lk) { toggleCommentLike(p, lk.getAttribute('data-clike')); return; }
       var rp = e.target.closest('[data-creply]');
       if (rp) { showReplyForm(p, rp.getAttribute('data-creply')); return; }
+      var dc = e.target.closest('[data-cdel]');
+      if (dc) {
+        if (dc.getAttribute('data-armed') !== '1') {
+          dc.setAttribute('data-armed', '1');
+          var lab = dc.textContent;
+          dc.textContent = 'Tap again';
+          setTimeout(function () { if (dc.getAttribute('data-armed') === '1') { dc.removeAttribute('data-armed'); dc.textContent = lab; } }, 2600);
+          return;
+        }
+        deleteComment(p, dc.getAttribute('data-cdel'));
+        return;
+      }
     };
 
     var form = document.createElement('div');
@@ -5561,6 +5607,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
         color: me ? meColor() : '#8aa6bd',
         text: v, t: Date.now(), likes: 0, likedBy: [], replies: []
       });
+      p.upd = Date.now();       /* without this the other devices keep the older copy and never see the comment */
       writeStore();
       renderPostBody(p);
       chime(660, 0.6, 0.08);
@@ -7238,14 +7285,29 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       }
       if (!mine) return;
       (p.comments || []).forEach(function (c) {
-        if (c.uid === selfId) return;
-        P.push({ ic: '💬', t: c.t || p.t, pid: p.id,
-          txt: '<b>' + esc(c.name || 'Someone') + '</b> replied: ' + esc((c.text || '').slice(0, 56)) });
-        (c.likedBy || []).forEach(function (uid) {
-          if (uid === selfId) return;
-          var cu = userById(uid);
-          P.push({ ic: '❤️', t: c.t || p.t, pid: p.id,
-            txt: '<b>' + esc(cu ? cu.name : 'Someone') + '</b> liked your comment' });
+        var ownComment = c.uid === selfId;
+        if (!ownComment) {
+          P.push({ ic: '💬', t: c.t || p.t, pid: p.id,
+            txt: '<b>' + esc(c.name || 'Someone') + '</b> replied: ' + esc((c.text || '').slice(0, 56)) });
+          (c.likedBy || []).forEach(function (uid) {
+            if (uid === selfId) return;
+            var cu = userById(uid);
+            P.push({ ic: '❤️', t: c.t || p.t, pid: p.id,
+              txt: '<b>' + esc(cu ? cu.name : 'Someone') + '</b> liked your comment' });
+          });
+        }
+        /* a reply under your balloon or under your own comment is a notification too */
+        (c.replies || []).forEach(function (rx) {
+          if (!rx || rx.uid === selfId) return;
+          P.push({ ic: '💬', t: rx.t || c.t || p.t, pid: p.id,
+            txt: '<b>' + esc(rx.name || 'Someone') + '</b> replied' +
+                 (c.uid === selfId ? ' to your comment: ' : ': ') + esc((rx.text || '').slice(0, 56)) });
+          (rx.likedBy || []).forEach(function (uid2) {
+            if (uid2 === selfId) return;
+            var ru2 = userById(uid2);
+            P.push({ ic: '❤️', t: rx.t || c.t || p.t, pid: p.id,
+              txt: '<b>' + esc(ru2 ? ru2.name : 'Someone') + '</b> liked your reply' });
+          });
         });
       });
       (p.likedBy || []).forEach(function (uid) {
