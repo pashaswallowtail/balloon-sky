@@ -1509,12 +1509,17 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   }
   var lastSig = '';
 
-  var onlineRemote = 0;   /* how many devices the server has seen in the last 40s */
+  var onlineRemote = 0;   /* devices the server has seen in the last 20s */
   function paintOnline() {
-    var now = Date.now(), n = onlineRemote;
-    for (var k in db.presence) {
-      var t = db.presence[k] && db.presence[k].t;
-      if (t && now - t < 32000) n++;
+    /* the server already counts devices, so never add this tab on top of it —
+       two tabs of one phone are still one person */
+    var n = onlineRemote || 0;
+    if (n < 1) {
+      for (var k in db.presence) {
+        var t = db.presence[k] && db.presence[k].t;
+        if (t && Date.now() - t < 32000) { n++; }
+      }
+      if (n > 1) n = 1;   /* several tabs, still one device */
     }
     if (n < 1) n = 1;
     var el = $('onlineN');
@@ -2185,17 +2190,24 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   /* ---------- presence + cross-tab sync ---------- */
   var lastCloudBeat = 0;
   function beatCloud() {
-    if (Date.now() - lastCloudBeat < 24000) return;
-    lastCloudBeat = Date.now();
     var base = String(cloud.url || '').replace(/\/+$/, '');
-    if (!base) return;
+    if (!base) return;                       /* config not ready yet — do not burn the throttle */
+    var nowB = Date.now();
+    if (nowB - lastCloudBeat < 6000) return;
+    lastCloudBeat = nowB;
     fetch(base + '/rest/v1/rpc/bs_beat', {
       method: 'POST',
       headers: { apikey: cloud.key, Authorization: 'Bearer ' + (auth.token || cloud.key), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ p_id: clientId, p_device: deviceId() })
+      body: JSON.stringify({ p_id: 'd:' + deviceId(), p_device: deviceId() })   /* one presence row per device, never per tab */
     }).then(function (r) { return r.ok ? r.json() : null; }).then(function (n) {
-      if (typeof n === 'number' && n > 0) { onlineRemote = n; paintOnline(); }
-    }).catch(function () {});
+      if (typeof n === 'number' && n > 0) {
+        onlineRemote = n;
+        paintOnline();
+        if (bc) { try { bc.postMessage({ t: 'online', n: n, from: clientId }); } catch (e) {} }
+      } else {
+        lastCloudBeat = 0;                   /* failed — retry on the next tick, not 6s later */
+      }
+    }).catch(function () { lastCloudBeat = 0; });
   }
   function beat() {
     db.presence[clientId] = { t: Date.now() };
@@ -2209,7 +2221,8 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     paintOnline();
     if (bc) { try { bc.postMessage({ t: 'beat', from: clientId }); } catch (e) {} }
   }
-  setInterval(beat, 7000);
+  setInterval(beat, 3000);
+  setTimeout(beat, 600);          /* show up as online immediately, not after a tick */          /* do not wait a full tick to show up as online */
 
   window.addEventListener('pagehide', function () {
     try { delete db.presence[clientId]; writeStore(true); } catch (e) {}
@@ -2247,6 +2260,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     var d = ev.data || {};
     if (d.from === clientId) return;
     if (d.t === 'beat') { readStore(); paintOnline(); }
+    else if (d.t === 'online') { if (typeof d.n === 'number' && d.n > 0) { onlineRemote = d.n; paintOnline(); } }
     else if (d.t === 'sync') scheduleRemote();
   });
   window.addEventListener('storage', function (e) { if (e.key === DB_KEY) scheduleRemote(); });
@@ -6720,7 +6734,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     if (!cloud.on) return;
     cloudPull();
     if (cloudDirty) cloudPush();
-  }, 5000);
+  }, 2500);      /* pulls every 2.5s so another device shows up almost at once */
   if (cloud.on) authBootstrap().then(function (ok) {
     if (!ok) return;
     syncMe();
@@ -6728,9 +6742,9 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   });
   if (cloud.on) setTimeout(function () { cloudPull(); }, 900);
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible' && cloud.on) cloudPull();
+    if (document.visibilityState === 'visible' && cloud.on) { cloudPull(); beatCloud(); }
   });
-  window.addEventListener('focus', function () { if (cloud.on) cloudPull(); });
+  window.addEventListener('focus', function () { if (cloud.on) { cloudPull(); beatCloud(); } });
 
   /* ---- doodle editor (106) ---- */
   var dwCanvas = $('dwCanvas'), dwCtx = dwCanvas ? dwCanvas.getContext('2d') : null;
