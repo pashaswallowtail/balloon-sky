@@ -6392,8 +6392,23 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     if (auth.token && auth.exp > Date.now() + 30000) return true;
     if (await authRefresh()) return true;
     var a = await authCall('/signup', { data: { device: deviceId(), app: 'balloon-sky' } });   /* anonymous session: can read + post, tagged with this device */
-    return a.ok && authAdopt(a.body);
+    var ok = a.ok && authAdopt(a.body);
+    if (ok) claimDevice();          /* fold this device's earlier anonymous accounts away */
+    return ok;
   }
+  var claimedDevice = false;
+  function claimDevice() {
+    if (claimedDevice || !auth.uid || !auth.token) return;
+    claimedDevice = true;
+    var base = String(cloud.url || '').replace(/\/+$/, '');
+    if (!base) return;
+    fetch(base + '/rest/v1/rpc/bs_claim_device', {
+      method: 'POST',
+      headers: { apikey: cloud.key, Authorization: 'Bearer ' + auth.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    }).catch(function () {});
+  }
+
   /* ---- writing as a visitor ----
      reading never needs an account. The moment somebody actually writes
      (a balloon, a like, a save, a comment, a report) we open ONE throw-away

@@ -923,7 +923,7 @@
       Array.prototype.forEach.call(document.querySelectorAll('[data-view]'), function (v) {
         v.classList.toggle('hidden', v.getAttribute('data-view') !== tab);
       });
-      if (tab === 'accounts') paintAccounts();
+      if (tab === 'accounts') accLoad(false);
     });
   });
 
@@ -1584,7 +1584,7 @@
 
   function paintAll() {
     paintOverview(); paintPosts(); paintUsers(); paintReports(); paintAnn(); paintAudit(); paintWords(); paintLog();
-    if (tab === 'accounts') paintAccounts();
+    if (tab === 'accounts') accLoad(false);
   }
 
   /* keep the console fresh when something changes on another device */
