@@ -5444,10 +5444,26 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       }
     }
     if (!p) {
-      if (fromLink || /^#\/p\//.test(location.hash) || state.posts.length) { show404('That balloon is not in this sky any more.'); return; }
-      toast('That balloon is still loading — try again'); return;
+      /* a refresh on #/p/<id> must never land on the 404 page: the row may still
+         be travelling, so try again for a few seconds and then just say so. */
+      if (fromLink && !openPost._retried) {
+        openPost._retried = 0;
+        var tries = 0;
+        var retry = setInterval(function () {
+          tries++;
+          if (state.posts.some(function (x) { return x.id === id; }) ||
+              (db && db.posts && db.posts.some(function (x) { return x.id === id; }))) {
+            clearInterval(retry); openPost._retried = 1; openPost(id, false); openPost._retried = 0; return;
+          }
+          if (tries >= 8) { clearInterval(retry); openPost._retried = 0; hide404(); toast("That balloon isn't in this sky right now — try again in a second"); }
+        }, 400);
+        return;
+      }
+      hide404();
+      toast("That balloon isn't in this sky right now — try again in a second");
+      return;
     }
-    if (postHidden(p)) { show404('That balloon was taken down by the moderator.'); return; }
+    if (postHidden(p)) { hide404(); toast('That balloon was taken down by the moderator'); return; }
     hide404();
     $('panel').classList.remove('show');
     $('menu').classList.remove('show');
