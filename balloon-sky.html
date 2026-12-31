@@ -2177,6 +2177,12 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   $('reportSubmit').addEventListener('click', function () {
     var chip = $('reasonChips').querySelector('.chip.active');
     if (!chip) { toast('Pick a reason first'); return; }
+    /* one person, one case per balloon — no repeat reports stacking up */
+    if (reportTarget && me && (reportTarget.reportedBy || []).indexOf(me.id) >= 0) {
+      toast('You already reported this balloon');
+      setTimeout(function () { if ($('report').classList.contains('show')) closeSheets(); }, 400);
+      return;
+    }
     if (reportTarget) {
       reportTarget.reportedBy = reportTarget.reportedBy || [];
       if (me) reportTarget.reportedBy.push(me.id);
