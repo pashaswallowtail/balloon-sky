@@ -1504,6 +1504,9 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
         <div class="ed-line"><span class="ed-lab">Shape</span><div class="ed-chips" id="edShapes"></div></div>
         <div class="ed-line"><span class="ed-lab">Finish</span><div class="ed-chips" id="edFinish"></div></div>
         <div class="ed-line"><span class="ed-lab">Print</span><div class="ed-chips" id="edPattern"></div></div>
+        <div class="ed-line"><span class="ed-lab">Size</span><div style="flex:1;display:flex;align-items:center;gap:8px">
+          <input type="range" id="edSize" min="60" max="170" value="100" style="flex:1">
+          <b id="edSizeVal" style="font:600 11px Quicksand,sans-serif;color:#173a58">100%</b></div></div>
       </div>
       <div class="sheet-foot" style="padding:14px 0 0">
         <span class="cnt" id="editNote">Photos and words can change — colour and shape stay.</span>
@@ -5740,6 +5743,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       p.shape = editLook.shape;
       p.finish = editLook.finish;
       p.pattern = editLook.pattern;
+      p.size = editLook.size || 100;
       if (p.gradMode && !p.color2) p.color2 = editLook.color;
       /* photos behave exactly like they do in the composer: drop any of them,
          take new ones, and only then save */
@@ -6230,8 +6234,16 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       $('editText').value = p.text || '';
       editPhotos = ((p.photos && p.photos.length) ? p.photos.slice() : (p.photo ? [p.photo] : []));
       renderEditPhotos();
-      editLook = { color: p.color || '#ff2d55', shape: p.shape || 'circle', finish: p.finish || 'matte', pattern: p.pattern || 'none' };
+      editLook = { color: p.color || '#ff2d55', shape: p.shape || 'circle', finish: p.finish || 'matte', pattern: p.pattern || 'none', size: p.size || 100 };
       renderEditLook();
+      if ($('edSize')) {
+        $('edSize').value = editLook.size;
+        $('edSizeVal').textContent = Math.round(editLook.size) + '%';
+        $('edSize').oninput = function () {
+          editLook.size = Number(this.value) || 100;
+          $('edSizeVal').textContent = Math.round(editLook.size) + '%';
+        };
+      }
       $('postView').classList.remove('show');
       showSheet($('editPost'));
       setTimeout(function () { $('editText').focus(); }, 260);
