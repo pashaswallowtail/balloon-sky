@@ -1501,7 +1501,11 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     try { localStorage.setItem(DB_KEY, JSON.stringify(db)); } catch (e) {}
     try { if (typeof paintBell === 'function') paintBell(); } catch (e) {}
     if (!quiet && bc) { try { bc.postMessage({ t: 'sync', from: clientId }); } catch (e) {} }
+    /* push right away instead of waiting for the polling tick */
+    clearTimeout(pushSoon._t);
+    pushSoon._t = setTimeout(function () { try { if (cloudDirty) cloudPush(); } catch (e) {} }, 180);
   }
+  var pushSoon = {};
   function postSig() {
     var n = state.posts.length, sig = n + ':';
     for (var i = 0; i < n; i++) sig += state.posts[i].id + (state.posts[i].likes || 0) + (state.posts[i].comments ? state.posts[i].comments.length : 0) + ',';
@@ -6378,15 +6382,44 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   /* one anonymous identity per device: this id survives logout and cache
      clears of the session, and travels with the anonymous signup so the
      console can fold duplicates back together */
+  var _devId = '';   /* one id per page load, even when storage is unavailable */
+  function devFingerprint() {
+    /* last resort: when a tab cannot store anything (sandboxed frame, blocked
+       cookies) every random id would count as a new person and two tabs of one
+       phone would show as two. A stable fingerprint folds them back to one. */
+    var parts = [navigator.userAgent, navigator.platform, navigator.language,
+      (screen && screen.width) + 'x' + (screen && screen.height) + 'x' + (screen && screen.colorDepth),
+      (new Date()).getTimezoneOffset(), navigator.hardwareConcurrency || 0,
+      navigator.deviceMemory || 0, window.devicePixelRatio || 1];
+    var str = parts.join('|'), h = 5381, i;
+    for (i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) >>> 0;
+    return 'fb-' + h.toString(36);
+  }
   function deviceId() {
+    if (_devId) return _devId;
     var d = '';
     try { d = localStorage.getItem(DEVICE_KEY) || ''; } catch (e) {}
+    if (!d) { try { d = sessionStorage.getItem(DEVICE_KEY) || ''; } catch (e) {} }
+    if (!d) {
+      try {
+        var m = (document.cookie || '').match(/(?:^|; )bsdev=([^;]+)/);
+        if (m) d = decodeURIComponent(m[1]);
+      } catch (e) {}
+    }
     if (!d) {
       d = 'dev-' + ((window.crypto && crypto.randomUUID) ? crypto.randomUUID()
         : (Date.now().toString(36) + Math.random().toString(36).slice(2, 10)));
-      try { localStorage.setItem(DEVICE_KEY, d); } catch (e) {}
     }
+    try { localStorage.setItem(DEVICE_KEY, d); } catch (e) {}
+    try { sessionStorage.setItem(DEVICE_KEY, d); } catch (e) {}
+    try { document.cookie = 'bsdev=' + encodeURIComponent(d) + '; path=/; max-age=31536000; SameSite=Lax'; } catch (e) {}
+    /* nothing stuck anywhere: the same physical device must still answer with one id */
+    if (!_stored()) d = devFingerprint();
+    _devId = d;
     return d;
+  }
+  function _stored() {
+    try { localStorage.setItem('bs.probe', '1'); localStorage.removeItem('bs.probe'); return true; } catch (e) { return false; }
   }
 
   /* one like per device per balloon/comment, even if a visitor ends up with a
@@ -6779,9 +6812,9 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
      devices never showed up. Now every tick pulls, and pushes on the side. */
   setInterval(function () {
     if (!cloud.on) return;
-    cloudPull();
+    if (!document.hidden) cloudPull();
     if (cloudDirty) cloudPush();
-  }, 2500);      /* pulls every 2.5s so another device shows up almost at once */
+  }, 1500);      /* pulls every 1.5s while the tab is in front; hidden tabs wait for focus */
   if (cloud.on) authBootstrap().then(function (ok) {
     if (!ok) return;
     syncMe();
