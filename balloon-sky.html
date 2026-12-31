@@ -6912,6 +6912,20 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     db.meta = db.meta || {};
     /* id → timestamp tombstones: the newest timestamp wins, so a stale device
        can never undo a hide / delete that the admin already pushed */
+    /* moderation visibility is a cloud decision: a hide stamp that the row no
+       longer carries means it was lifted (or lost with a wiped row) — otherwise
+       a phone keeps hiding its own balloons for ever while still showing them
+       in every list. Deletions stay sticky, only hide/show forget this way. */
+    (function () {
+      var stamp = Math.max((rm.updated || 0), (remote.rev || 0));
+      ['hidden', 'shown'].forEach(function (k) {
+        var mine = db.meta[k] || {}, theirs = rm[k] || {}, id;
+        for (id in mine) {
+          if (theirs[id]) continue;
+          if (stamp > (mine[id] || 0)) { delete mine[id]; changed = true; }
+        }
+      });
+    })();
     ['removed', 'removedAnn', 'hidden', 'shown', 'removedUsers', 'pokes'].forEach(function (k) {
       var a = db.meta[k] || {}, b = rm[k] || {}, out = {}, id, before = JSON.stringify(a);
       for (id in a) out[id] = a[id];
@@ -7044,6 +7058,38 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     out.users = users;
     return out;
   }
+  /* a balloon whose author profile is gone (the anonymous account that made it
+     was pruned, or the row was wiped) can never be uploaded again: the guard
+     reads it as "posting on behalf of somebody else" and rejects the whole push.
+     Adopt those orphans into the session that owns this device, so the sky the
+     phone still shows can actually reach the cloud. */
+  function adoptOrphans() {
+    if (!auth || !auth.uid || !db.posts || !db.posts.length) return false;
+    var meId = auth.uid, changed = false;
+    var their = {}, i;
+    for (i = 0; i < db.posts.length; i++) {
+      var p = db.posts[i];
+      if (!p || !p.uid || p.uid === meId) continue;
+      if (db.users && db.users[p.uid]) continue;        /* a real account: leave it */
+      their[p.uid] = 1;
+    }
+    if (!Object.keys(their).length) return false;
+    for (i = 0; i < db.posts.length; i++) {
+      var q = db.posts[i];
+      if (q && their[q.uid]) {
+        q.uid = meId;
+        q.name = (me && me.name) || q.name || 'Anonymous';
+        q.upd = Date.now();
+        changed = true;
+      }
+    }
+    if (changed) {
+      try { localStorage.setItem(DB_KEY, JSON.stringify(db)); } catch (e) {}
+      state.posts = db.posts;
+    }
+    return changed;
+  }
+
   function cloudPush() {
     if (!cloud.on) return;
     /* no session yet: writing opens one on purpose (a post, a like, a report);
@@ -7070,6 +7116,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     }
     if (pushBusy) { cloudDirty = true; return; }
     pushBusy = true;
+    adoptOrphans();
     setCloudState('Syncing…');
     cloudDirty = false;
     var rounds = 0;
