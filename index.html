@@ -5898,8 +5898,15 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
 
   function easeOutCubic(t) { return 1 - Math.pow(1 - t, 3); }
 
+  var lastFramePoll = 0;
   function tick() {
     var dt = Math.min(clock.getDelta(), 0.05);
+    /* the render loop keeps running even when background timers are throttled,
+       so let it carry the sync check as well */
+    if (cloud.on && !document.hidden && Date.now() - lastFramePoll > 1400) {
+      lastFramePoll = Date.now();
+      try { cloudPoll(); } catch (e) {}
+    }
     elapsed += dt;
     var wind = state.wind / 100;
     skyUniforms.uTime.value = elapsed;
