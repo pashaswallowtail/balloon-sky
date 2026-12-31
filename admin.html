@@ -356,6 +356,7 @@
         <span class="chip" id="accCount">0</span>
         <button class="btn sm" id="accReload">Refresh</button>
         <button class="btn sm bad" id="accPrune">Prune duplicates</button>
+        <button class="btn sm bad" id="accDead">Delete dead accounts</button>
       </div>
       <div class="selbar" style="background:rgba(124,92,255,.10);border-color:rgba(124,92,255,.24);display:block">
         <div style="font-size:12px;line-height:1.6">
@@ -363,12 +364,19 @@
           <div class="muted" style="font-size:11.5px;margin-top:4px">What this page can show: account type, device tag, join time, last sign-in, balloon count. If somebody forgets a password, reset it in Supabase → Authentication → Users.</div>
         </div>
       </div>
+      <div class="row" style="margin:6px 0 10px">
+        <span class="chip" id="accSel">0 selected</span>
+        <button class="btn sm" id="accSelAll">Select all shown</button>
+        <button class="btn sm" id="accSelNone">Clear</button>
+        <button class="btn sm bad" id="accDeleteSel">Delete selected</button>
+      </div>
       <div class="card" style="padding:6px 12px">
         <div class="tblwrap"><table><thead><tr>
-          <th>Account</th><th>Type</th><th>Device</th><th>Balloons</th><th class="when">Joined</th><th class="when">Last sign-in</th><th>Password</th>
+          <th style="width:26px"><input type="checkbox" id="accChkAll"></th>
+          <th>Account</th><th>Type</th><th>Device</th><th>Balloons</th><th class="when">Joined</th><th class="when">Last sign-in</th><th>Password</th><th></th>
         </tr></thead><tbody id="accRows"></tbody></table></div>
       </div>
-      <p class="muted" style="font-size:11.5px;margin-top:8px">“Prune duplicates” keeps one anonymous account per device (the newest one that owns balloons) and deletes the leftovers. Balloons posted by a removed account stay in the sky as anonymous.</p>
+      <p class="muted" style="font-size:11.5px;margin-top:8px">“Prune duplicates” keeps one anonymous account per device (the newest one that owns balloons) and deletes the leftovers. “Delete dead accounts” removes accounts with no profile, no balloons, no likes and no saves — that is exactly the pile that anonymous testing leaves behind. Row “Delete” really deletes the Supabase Auth account. Balloons posted by a removed account stay in the sky as anonymous.</p>
     </section>
 
     <section data-view="reports" class="hidden">
@@ -1223,6 +1231,16 @@
 
   /* ---------------- accounts (auth side) ---------------- */
   var accRowsCache = [];
+  var accPick = [];
+  var accVisible = [];
+  async function accDel(uid) {
+    var res = await fetch(CLOUD.url.replace(/\/+$/, '') + '/rest/v1/rpc/bs_del_account', {
+      method: 'POST', headers: hdr(), body: JSON.stringify({ p_uid: uid })
+    });
+    var j = null; try { j = await res.json(); } catch (e) {}
+    if (!res.ok) throw new Error((j && (j.message || j.hint)) || ('HTTP ' + res.status));
+    return j || {};
+  }
   async function accFetch() {
     var res = await fetch(CLOUD.url.replace(/\/+$/, '') + '/rest/v1/rpc/bs_accounts', {
       method: 'POST', headers: hdr(), body: JSON.stringify({})
@@ -1247,9 +1265,12 @@
       return true;
     });
     $('accCount').textContent = list.length + ' / ' + accRowsCache.length;
+    accVisible = list.map(function (a) { return a.uid; });
+    if ($('accSel')) $('accSel').textContent = accPick.length + ' selected';
     $('accRows').innerHTML = list.length ? list.map(function (a) {
       var u = data.users[a.uid] || {};
       return '<tr>' +
+        '<td><input type="checkbox" data-accsel="' + esc(a.uid) + '"' + (accPick.indexOf(a.uid) >= 0 ? ' checked' : '') + '></td>' +
         '<td><b>' + esc(u.name || (a.anon ? 'Anonymous' : (a.email || 'account'))) + '</b>' +
         '<div class="muted mono" style="font-size:10.5px">' + esc(a.uid) + '</div>' +
         (a.email && !a.anon ? '<div class="muted" style="font-size:10.5px">' + esc(a.email) + '</div>' : '') + '</td>' +
@@ -1259,8 +1280,9 @@
         '<td class="muted mono when">' + ago(a.created || Date.now()) + '</td>' +
         '<td class="muted mono when">' + (a.lastSignIn ? ago(a.lastSignIn) : '—') + '</td>' +
         '<td class="muted mono" style="font-size:10.5px" title="bcrypt hash — not reversible">••••••••</td>' +
+        '<td style="white-space:nowrap"><button class="btn sm bad" data-accdel="' + esc(a.uid) + '">Delete</button></td>' +
         '</tr>';
-    }).join('') : '<tr><td colspan="7"><div class="empty">No accounts match.</div></td></tr>';
+    }).join('') : '<tr><td colspan="9"><div class="empty">No accounts match.</div></td></tr>';
   }
   async function accLoad(force) {
     if (accRowsCache.length && !force) { paintAccounts(); return; }
@@ -1271,6 +1293,72 @@
   $('accReload').addEventListener('click', function () { accLoad(true); toast('Accounts refreshed'); });
   $('accQ').addEventListener('input', paintAccounts);
   $('accFilter').addEventListener('change', paintAccounts);
+  /* select rows → delete real Supabase Auth accounts */
+  document.addEventListener('click', function (e) {
+    var box = e.target.closest('[data-accsel]');
+    if (box) {
+      var id = box.getAttribute('data-accsel');
+      var at = accPick.indexOf(id);
+      if (box.checked && at < 0) accPick.push(id);
+      if (!box.checked && at >= 0) accPick.splice(at, 1);
+      $('accSel').textContent = accPick.length + ' selected';
+      return;
+    }
+    var del = e.target.closest('[data-accdel]');
+    if (del) {
+      var du = del.getAttribute('data-accdel');
+      var nm = ((data.users[du] || {}).name) || du.slice(0, 8);
+      ask('Delete the account “' + nm + '”? Its balloons stay in the sky as anonymous.', async function () {
+        try {
+          var r2 = await accDel(du);
+          toast('Deleted · ' + (r2.balloons_left || 0) + ' balloon(s) left anonymous');
+          accPick = accPick.filter(function (x) { return x !== du; });
+          accRowsCache = accRowsCache.filter(function (a) { return a.uid !== du; });
+          paintAccounts();
+        } catch (err) { toast('Delete failed: ' + (err.message || 'unknown')); }
+      });
+    }
+  });
+  if ($('accChkAll')) $('accChkAll').addEventListener('change', function () {
+    var on = $('accChkAll').checked;
+    accVisible.forEach(function (id) {
+      var at = accPick.indexOf(id);
+      if (on && at < 0) accPick.push(id);
+      if (!on && at >= 0) accPick.splice(at, 1);
+    });
+    paintAccounts();
+  });
+  if ($('accSelAll')) $('accSelAll').addEventListener('click', function () {
+    accVisible.forEach(function (id) { if (accPick.indexOf(id) < 0) accPick.push(id); });
+    paintAccounts();
+  });
+  if ($('accSelNone')) $('accSelNone').addEventListener('click', function () { accPick = []; paintAccounts(); });
+  if ($('accDeleteSel')) $('accDeleteSel').addEventListener('click', function () {
+    var ids = accPick.slice();
+    if (!ids.length) { toast('Nothing selected'); return; }
+    ask('Delete ' + ids.length + ' account(s) for real? Balloons they posted stay as anonymous.', async function () {
+      var ok = 0, bad = 0;
+      for (var i = 0; i < ids.length; i++) {
+        try { await accDel(ids[i]); ok++; } catch (e) { bad++; }
+      }
+      toast('Deleted ' + ok + ' account(s)' + (bad ? ' · ' + bad + ' failed' : ''));
+      accPick = [];
+      accLoad(true);
+    });
+  });
+  if ($('accDead')) $('accDead').addEventListener('click', function () {
+    ask('Delete every account with no profile, no balloons, no likes and no saves?', async function () {
+      try {
+        var res = await fetch(CLOUD.url.replace(/\/+$/, '') + '/rest/v1/rpc/bs_prune_dead', {
+          method: 'POST', headers: hdr(), body: JSON.stringify({})
+        });
+        var j = null; try { j = await res.json(); } catch (e) {}
+        if (!res.ok) throw new Error((j && (j.message || j.hint)) || ('HTTP ' + res.status));
+        toast('Removed ' + ((j && j.removed) || 0) + ' dead account(s)');
+        accPick = []; accRowsCache = []; accLoad(true);
+      } catch (e) { toast('Cleanup failed: ' + (e.message || 'unknown')); }
+    });
+  });
   $('accPrune').addEventListener('click', function () {
     ask('Delete duplicate anonymous accounts? One per device is kept, balloons stay anonymous.', async function () {
       try {
