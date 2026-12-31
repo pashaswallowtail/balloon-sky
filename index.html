@@ -1503,6 +1503,10 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   function visiblePosts() {
     return (db.posts || []).filter(function (p) { return !postHidden(p); });
   }
+  /* the balloons a visitor may actually see and tap right now */
+  function livePosts() {
+    return (state.posts || []).filter(function (p) { return !postHidden(p); });
+  }
   function writeStore(quiet) {
     db.presence[clientId] = { t: Date.now() };
     if (typeof me !== 'undefined' && me && db.users && db.users[me.id]) db.users[me.id].upd = Date.now();
@@ -4127,7 +4131,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     writeStore();
   })();
 
-  state.posts.forEach(function (p) { addBalloon(p, false); });
+  livePosts().forEach(function (p) { addBalloon(p, false); });
 
   function ago(t) {
     var s = Math.max(1, Math.floor((Date.now() - t) / 1000));
@@ -4138,7 +4142,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   }
 
   function updateCount() {
-    var tot = state.posts.length + (state.pure ? 0 : (ambientCount || 0));
+    var tot = livePosts().length + (state.pure ? 0 : (ambientCount || 0));
     $('count').textContent = tot;
     if ($('lcBalloons')) $('lcBalloons').textContent = tot;
   }
@@ -5010,7 +5014,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     if (idx < 0 || idx >= rollHist.length) return;
     rollPos = idx;
     var id = rollHist[idx];
-    var alive = state.posts.some(function (x) { return x.id === id; });
+    var alive = livePosts().some(function (x) { return x.id === id; });
     if (!alive) { rollHist.splice(idx, 1); rollPos = Math.min(rollPos, rollHist.length - 1); return; }
     state.selectedId = id;
     chime(idx === rollPos ? 1046 : 880, 0.4, 0.08);
@@ -5018,8 +5022,9 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     setTimeout(function () { openPost(id); }, 220);
   }
   $('btnRandom').addEventListener('click', function () {
-    if (!state.posts.length) return;
-    var p = state.posts[Math.floor(Math.random() * state.posts.length)];
+    var pool = livePosts();
+    if (!pool.length) { toast('No balloon up there yet'); return; }
+    var p = pool[Math.floor(Math.random() * pool.length)];
     menuEl.classList.remove('show');
     panelEl.classList.remove('show');
     chime(1046, 0.45, 0.09);
@@ -6201,7 +6206,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   var searchIn = $('searchIn'), searchOut = $('searchOut');
   function renderSearch(q) {
     q = (q || '').trim().toLowerCase();
-    var rows = state.posts.filter(function (p) {
+    var rows = livePosts().filter(function (p) {
       if (!q) return true;
       return (p.text || '').toLowerCase().indexOf(q) >= 0 || (p.name || '').toLowerCase().indexOf(q) >= 0;
     }).sort(function (a, b) { return b.t - a.t; }).slice(0, 40);
@@ -6228,9 +6233,10 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
 
   /* ---- leaderboard (188) ---- */
   function renderBoard() {
-    var posts = state.posts.slice().sort(function (a, b) { return (b.likes || 0) - (a.likes || 0); }).slice(0, 8);
+    var live = livePosts();
+    var posts = live.slice().sort(function (a, b) { return (b.likes || 0) - (a.likes || 0); }).slice(0, 8);
     var tally = {};
-    state.posts.forEach(function (p) { tally[p.uid] = (tally[p.uid] || 0) + 1; });
+    live.forEach(function (p) { tally[p.uid] = (tally[p.uid] || 0) + 1; });
     var people = Object.keys(tally).sort(function (a, b) { return tally[b] - tally[a]; }).slice(0, 6);
     var h = '<div class="set-lab">Most loved balloons</div>';
     h += posts.map(function (p, i) {
