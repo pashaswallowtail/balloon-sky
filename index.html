@@ -2373,11 +2373,25 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     var nowB = Date.now();
     if (nowB - lastCloudBeat < 6000) return;
     lastCloudBeat = nowB;
-    fetch(base + '/rest/v1/rpc/bs_beat', {
-      method: 'POST',
-      headers: { apikey: cloud.key, Authorization: 'Bearer ' + (auth.token || cloud.key), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ p_id: 'd:' + deviceId(), p_device: deviceId() })   /* one presence row per device, never per tab */
-    }).then(function (r) { return r.ok ? r.json() : null; }).then(function (n) {
+    function sendBeat(tok) {
+      return fetch(base + '/rest/v1/rpc/bs_beat', {
+        method: 'POST',
+        headers: { apikey: cloud.key, Authorization: 'Bearer ' + (tok || cloud.key), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ p_id: 'd:' + deviceId(), p_device: deviceId() })   /* one presence row per device, never per tab */
+      });
+    }
+    var beatTok = auth.token || '';
+    sendBeat(beatTok).then(function (r) {
+      if (r.ok) return r.json();
+      /* a dead session token must not silence the heartbeat for good — that is
+         what pinned the counter at 1 no matter how many pages were open.
+         Drop the stale session and ask again with the public key. */
+      if ((r.status === 401 || r.status === 403) && beatTok) {
+        try { authForget(); } catch (e) {}
+        return sendBeat('').then(function (r2) { return r2.ok ? r2.json() : null; });
+      }
+      return null;
+    }).then(function (n) {
       if (typeof n === 'number' && n > 0) {
         onlineRemote = n;
         paintOnline();
