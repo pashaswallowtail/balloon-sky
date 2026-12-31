@@ -644,8 +644,36 @@
 
   /* Same merge rules as the sky: tombstones and hides are unions, so a stale
      device can never resurrect something the console already removed. */
+  var jsonbPosts = false;
   function mergeRemote(remote) {
+    data.posts = data.posts || [];
     if (!remote) return;
+    /* the console used to merge people and moderation state but NOT balloons.
+       As an owner it is allowed to write a shorter posts array, and the server
+       treats "missing" as "deleted" — so every console save wiped the sky that
+       the phone had just posted. Balloons are merged here now, exactly like the
+       sky does: unions by id, newest stamp wins, tombstones remove. */
+    (function () {
+      if (jsonbPosts) return;
+      var map = {};
+      (data.posts || []).forEach(function (p) { if (p && p.id) map[p.id] = p; });
+      (remote.posts || []).forEach(function (rp) {
+        if (!rp || !rp.id) return;
+        var lp = map[rp.id];
+        if (!lp) { data.posts.push(rp); map[rp.id] = rp; return; }
+        if ((rp.upd || rp.t || 0) >= (lp.upd || lp.t || 0)) {
+          Object.keys(rp).forEach(function (k) { lp[k] = rp[k]; });
+        }
+      });
+      var dead = (data.meta && data.meta.removed) || {};
+      var before = data.posts.length;
+      data.posts = (data.posts || []).filter(function (p) {
+        var d = dead[p.id];
+        if (!d) return true;
+        return (p.t || 0) > d;
+      });
+      if (data.posts.length !== before) paintAll();
+    })();
     var ru = remote.users || {};
     Object.keys(ru).forEach(function (id) {
       var r = ru[id], l = data.users[id];
