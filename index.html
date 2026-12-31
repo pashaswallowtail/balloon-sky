@@ -6945,11 +6945,11 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     if (!auth.token && !auth.refresh && !auth.ready) authLoad();
     if (auth.token && auth.exp > Date.now() + 30000) return true;
     if (await authRefresh()) return true;
-    var a = await authCall('/signup', { data: { device: deviceId(), app: 'balloon-sky' } });   /* anonymous session: can read + post, tagged with this device */
+    var a = await authCall('/signup', { data: { device: deviceFingerprint(), app: 'balloon-sky' } });   /* anonymous session: can read + post, tagged with the HANDSET (not this webview) so one device keeps exactly one anonymous */
     if (!a.ok && (a.status === 401 || a.status === 403) && auth.token) {
       /* a burned token in storage made the signup itself unauthorised */
       authForget();
-      a = await authCall('/signup', { data: { device: deviceId(), app: 'balloon-sky' } });
+      a = await authCall('/signup', { data: { device: deviceFingerprint(), app: 'balloon-sky' } });
     }
     var ok = a.ok && authAdopt(a.body);
     if (ok) { noteUid(auth.uid); claimDevice(); }          /* fold this device's earlier anonymous accounts away */
@@ -7174,16 +7174,10 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       var lp = map[rp.id];
       if (!lp) { db.posts.push(rp); map[rp.id] = rp; changed = true; return; }
       var newT = rp.upd || rp.t || 0, oldT = lp.upd || lp.t || 0;
-      /* authorship is settled in the cloud. A phone still holding this balloon
-         under an older throw-away session has to take the cloud author — keeping
-         the stale uid got the whole push refused as "post owner", so the device
-         kept an anonymous copy sitting next to the named one and never synced
-         anything new again. */
-      if (rp.uid && lp.uid && rp.uid !== lp.uid) {
-        lp.uid = rp.uid;
-        if (rp.name) lp.name = rp.name;
-        changed = true;
-      }
+      /* an author is never rewritten here by accident: whoever the balloon says
+         it belongs to locally stays that way until the cloud copy wins on its own
+         merit (a newer stamp). Silently re-labelling anonymous balloons as the
+         signed-in account is exactly the mixing nobody asked for. */
       if (newT > oldT) {
         Object.keys(rp).forEach(function (k) { lp[k] = rp[k]; });
         changed = true;
@@ -7243,6 +7237,21 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     var out = {};
     Object.keys(db).forEach(function (k) { if (k !== 'users') out[k] = db[k]; });
     out.users = users;
+    /* a balloon the row already carries under another author must not be sent back
+       from a device that still remembers an older author: the guard rejects the
+       whole payload as "post owner", which is how one phone's stale copies jammed
+       every later sync. Skip those, and never touch their local authorship. */
+    var rowAuthor = {};
+    if (lastRemoteRow && lastRemoteRow.posts) {
+      lastRemoteRow.posts.forEach(function (q) { if (q && q.id) rowAuthor[q.id] = q.uid || ''; });
+    }
+    if (Object.keys(rowAuthor).length) {
+      out.posts = (out.posts || []).filter(function (p) {
+        if (!p || !p.id) return false;
+        if (!(p.id in rowAuthor)) return true;
+        return (p.uid || '') === (rowAuthor[p.id] || '');
+      });
+    }
     return out;
   }
   /* a balloon whose author profile is gone (the anonymous account that made it
