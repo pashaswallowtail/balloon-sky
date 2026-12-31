@@ -265,6 +265,8 @@
   .wchips .chip.active svg{opacity:.95}
   .chip.active{background:#fff;color:var(--ink);font-weight:700;
     box-shadow:0 3px 10px rgba(8,30,58,.22),0 0 0 .5px rgba(255,255,255,.9) inset,inset 0 -1px 0 rgba(0,0,0,.06)}
+  .sfchips{display:flex;flex:none;gap:5px}
+  .sfchips .chip{padding:6px 10px;border-radius:10px;font-size:10.5px;background:rgba(255,255,255,.5);border:none}
 
   .dots{display:flex;gap:8px;flex-wrap:wrap}
   .dot{width:24px;height:24px;border-radius:50%;cursor:pointer;border:2px solid transparent;
@@ -922,6 +924,17 @@ window.addEventListener('error', function (ev) {
       </svg>
       <span class="sp">Drift bottle</span>
     </button>
+    <div class="mrow sky-filter-row" id="sfRow">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4 5.5h16l-6.2 7.4v5.6l-3.6 1.6v-7.2Z"/>
+      </svg>
+      <span class="sp">Show</span>
+      <span class="sfchips" id="sfChips">
+        <button class="chip active" data-sf="all">All</button>
+        <button class="chip" data-sf="mine">Mine</button>
+        <button class="chip" data-sf="anon">Anon</button>
+      </span>
+    </div>
     <button class="mrow" id="mReset">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
         <path d="M4 11a8 8 0 1 1 2.4 5.7"/><path d="M4 4.5V11h6.5"/>
@@ -1572,7 +1585,8 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     vivid: 62,
     rays: true,
     stars: false,
-    season: 'off'
+    season: 'off',
+    skyFilter: 'all'          /* all | mine | anon — anonymous and named balloons never blur together */
   };
 
   function vividHSL(h, sat, l) {
@@ -1627,12 +1641,26 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     if (h && (p.t || 0) > h) return false;   /* a newer balloon reused that id: the old hide no longer applies */
     return h > s;                    /* the newest moderation stamp wins */
   }
+  function postMine(p) {
+    var uid = (typeof auth !== 'undefined' && auth && auth.uid) || (typeof me !== 'undefined' && me && me.id) || '';
+    return !!uid && !!p && p.uid === uid;
+  }
+  function postAnonAuthor(p) {
+    var u = (p && p.uid && db.users) ? db.users[p.uid] : null;
+    if (!u) return true;                  /* no profile at all: an anonymous fly-by */
+    return !!(u.anon || u.guest);
+  }
+  function skyFilterOk(p) {
+    if (state.skyFilter === 'mine') return postMine(p);
+    if (state.skyFilter === 'anon') return postAnonAuthor(p);
+    return true;
+  }
   function visiblePosts() {
-    return (db.posts || []).filter(function (p) { return !postHidden(p); });
+    return (db.posts || []).filter(function (p) { return !postHidden(p) && skyFilterOk(p); });
   }
   /* the balloons a visitor may actually see and tap right now */
   function livePosts() {
-    return (state.posts || []).filter(function (p) { return !postHidden(p); });
+    return (state.posts || []).filter(function (p) { return !postHidden(p) && skyFilterOk(p); });
   }
   function writeStore(quiet) {
     db.presence[clientId] = { t: Date.now() };
@@ -2367,6 +2395,19 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
 
   /* ---------- presence + cross-tab sync ---------- */
   var lastCloudBeat = 0;
+  function deviceFingerprint() {
+    /* A page opened inside another app's webview gets its own storage, so a stored
+       device id would make ten such pages look like ten people. The fingerprint is
+       built only from traits that stay the same across browsers on one handset. */
+    var s = [screen.width, screen.height, screen.colorDepth, (window.devicePixelRatio || 1),
+             (navigator.language || ''), (navigator.platform || ''),
+             (navigator.hardwareConcurrency || 0),
+             (function () { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { return ''; } })()
+            ].join('|');
+    var h = 0x811c9dc5;
+    for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = (h * 0x01000193) >>> 0; }
+    return 'f' + h.toString(36);
+  }
   function beatCloud() {
     var base = String(cloud.url || '').replace(/\/+$/, '');
     if (!base) return;                       /* config not ready yet — do not burn the throttle */
@@ -2377,7 +2418,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       return fetch(base + '/rest/v1/rpc/bs_beat', {
         method: 'POST',
         headers: { apikey: cloud.key, Authorization: 'Bearer ' + (tok || cloud.key), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ p_id: 'd:' + deviceId(), p_device: deviceId() })   /* one presence row per device, never per tab */
+        body: JSON.stringify({ p_id: 'f:' + deviceFingerprint(), p_device: deviceFingerprint() })   /* one presence row per handset, never per tab or per webview */
       });
     }
     var beatTok = auth.token || '';
@@ -5286,6 +5327,39 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   $('mFull').addEventListener('click', toggleFull);
   document.addEventListener('fullscreenchange', updateFullState);
   document.addEventListener('webkitfullscreenchange', updateFullState);
+
+  /* ---- sky filter: mine / anonymous balloons never blur into one pile ---- */
+  var FILTER_KEY = 'balloonsky.filter.v1';
+  function paintSkyFilter() {
+    var box = $('sfChips');
+    if (!box) return;
+    var b = box.querySelectorAll('.chip');
+    for (var i = 0; i < b.length; i++) {
+      b[i].classList.toggle('active', b[i].getAttribute('data-sf') === state.skyFilter);
+    }
+  }
+  function setSkyFilter(f) {
+    state.skyFilter = (f === 'mine' || f === 'anon') ? f : 'all';
+    try { localStorage.setItem(FILTER_KEY, state.skyFilter); } catch (e) {}
+    paintSkyFilter();
+    try { rebuildBalloons(); } catch (e2) {}
+    try { if (state.pure) pureLayout(); } catch (e3) {}
+    try { updateCount(); } catch (e4) {}
+  }
+  if ($('sfChips')) {
+    $('sfChips').addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('.chip') : null;
+      if (b && b.getAttribute('data-sf')) setSkyFilter(b.getAttribute('data-sf'));
+    });
+    var savedF = 'all';
+    try { savedF = localStorage.getItem(FILTER_KEY) || 'all'; } catch (e5) {}
+    state.skyFilter = (savedF === 'mine' || savedF === 'anon') ? savedF : 'all';
+    paintSkyFilter();
+    setTimeout(function () {
+      try { rebuildBalloons(); } catch (e6) {}
+      try { updateCount(); } catch (e7) {}
+    }, 900);
+  }
 
   /* ---- reset view ---- */
   $('mReset').addEventListener('click', function () {
