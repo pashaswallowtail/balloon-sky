@@ -6810,11 +6810,26 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   /* reading must never be starved by a pending write: a write that keeps failing
      used to hold cloudDirty up forever, so this loop only ever pushed and other
      devices never showed up. Now every tick pulls, and pushes on the side. */
+  /* cheap check first: ask only for the revision, and download the row only when
+     it actually changed. Pulling the whole row (with photo payloads) every tick
+     was what made the other device feel slow. */
+  function cloudPoll() {
+    if (!cloud.on) return;
+    fetch(cloudBase() + '?id=eq.main&select=rev', { headers: cloudHead() })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (rows) {
+        if (!rows || !rows.length) { cloudPull(); return; }
+        var rv = rows[0].rev || 0;
+        if (rv === cloud.rev && !cloudDirty) { paintOnline(); return; }
+        cloudPull();
+      })
+      .catch(function () { cloudPull(); });
+  }
   setInterval(function () {
     if (!cloud.on) return;
-    if (!document.hidden) cloudPull();
+    if (!document.hidden) cloudPoll();
     if (cloudDirty) cloudPush();
-  }, 1500);      /* pulls every 1.5s while the tab is in front; hidden tabs wait for focus */
+  }, 1500);      /* cheap revision check every 1.5s while the tab is in front */
   if (cloud.on) authBootstrap().then(function (ok) {
     if (!ok) return;
     syncMe();
@@ -6822,9 +6837,9 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   });
   if (cloud.on) setTimeout(function () { cloudPull(); }, 900);
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible' && cloud.on) { cloudPull(); beatCloud(); }
+    if (document.visibilityState === 'visible' && cloud.on) { cloudPoll(); beatCloud(); }
   });
-  window.addEventListener('focus', function () { if (cloud.on) { cloudPull(); beatCloud(); } });
+  window.addEventListener('focus', function () { if (cloud.on) { cloudPoll(); beatCloud(); } });
 
   /* ---- doodle editor (106) ---- */
   var dwCanvas = $('dwCanvas'), dwCtx = dwCanvas ? dwCanvas.getContext('2d') : null;
