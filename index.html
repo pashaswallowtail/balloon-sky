@@ -7174,6 +7174,16 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       var lp = map[rp.id];
       if (!lp) { db.posts.push(rp); map[rp.id] = rp; changed = true; return; }
       var newT = rp.upd || rp.t || 0, oldT = lp.upd || lp.t || 0;
+      /* authorship is settled in the cloud. A phone still holding this balloon
+         under an older throw-away session has to take the cloud author — keeping
+         the stale uid got the whole push refused as "post owner", so the device
+         kept an anonymous copy sitting next to the named one and never synced
+         anything new again. */
+      if (rp.uid && lp.uid && rp.uid !== lp.uid) {
+        lp.uid = rp.uid;
+        if (rp.name) lp.name = rp.name;
+        changed = true;
+      }
       if (newT > oldT) {
         Object.keys(rp).forEach(function (k) { lp[k] = rp[k]; });
         changed = true;
