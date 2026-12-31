@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Contact · Balloon Sky</title>
+<meta name="theme-color" content="#8fc2ea">
+<meta name="description" content="How to reach the person who keeps Balloon Sky floating.">
+<link rel="icon" href="./icon-192.png">
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{min-height:100vh;font-family:'Quicksand',system-ui,-apple-system,'Segoe UI',sans-serif;
+    color:#0c1f2e;background:#8fc2ea;display:flex;align-items:center;justify-content:center;
+    padding:26px 18px;-webkit-font-smoothing:antialiased}
+  body:before{content:'';position:fixed;inset:0;z-index:-1;
+    background:
+      radial-gradient(90% 60% at 15% 0%,#eaf6ff 0%,rgba(234,246,255,0) 70%),
+      radial-gradient(80% 55% at 90% 12%,#ffffff 0%,rgba(255,255,255,0) 65%),
+      radial-gradient(120% 80% at 50% 110%,#9fd0f0 0%,#7fb4e2 55%,#5f9cd4 100%);
+    filter:saturate(1.05)}
+  .card{width:100%;max-width:540px;border-radius:26px;padding:26px 22px 22px;
+    background:rgba(255,255,255,.62);backdrop-filter:blur(22px) saturate(1.4);
+    -webkit-backdrop-filter:blur(22px) saturate(1.4);
+    border:1px solid rgba(255,255,255,.85);
+    box-shadow:0 22px 60px rgba(16,44,74,.22),inset 0 1px 0 rgba(255,255,255,.9)}
+  .tag{display:inline-flex;align-items:center;gap:7px;font-size:10px;font-weight:800;
+    letter-spacing:.16em;text-transform:uppercase;color:#3d566c;margin-bottom:12px}
+  .tag i{width:8px;height:8px;border-radius:50%;background:#ff3d6e;display:block}
+  h1{font-size:24px;line-height:1.2;letter-spacing:-.01em;margin-bottom:4px}
+  .sub{font-size:12.5px;color:#3d566c;margin-bottom:18px}
+  h2{font-size:12.5px;font-weight:800;margin:16px 0 6px}
+  p{font-size:12.8px;line-height:1.68;color:#3d566c;margin-bottom:9px}
+  a{color:#c81f4c;font-weight:700;text-decoration:none}
+  .kv{display:flex;justify-content:space-between;gap:12px;font-size:12px;
+    padding:8px 0;border-bottom:1px dashed rgba(120,150,175,.28)}
+  .kv b{color:#0c1f2e}
+  .cta{display:inline-block;margin-top:20px;padding:13px 20px;border-radius:100px;
+    background:linear-gradient(120deg,#ff7d9c,#ff3d6e);color:#fff;font-size:13px;
+    font-weight:800;text-decoration:none;box-shadow:0 12px 26px rgba(255,61,110,.32)}
+  .foot{font-size:10.5px;color:#7b90a4;margin-top:14px}
+  @media(max-width:420px){h1{font-size:21px}}
+</style>
+</head>
+<body>
+<main class="card">
+  <div class="tag"><i></i>Contact</div>
+  <h1>Say something</h1>
+  <div class="sub">A bug, a balloon that should not be up there, or an idea you want in the sky.</div>
+  <h2>Email</h2>
+  <p><a href="mailto:pashaswallowtail@hotmail.com?subject=Balloon%20Sky">pashaswallowtail@hotmail.com</a><br>Usually answered within a day or two. Add “press” in the subject for media.</p>
+  <h2>Report inside the app</h2>
+  <p>Tap a balloon → the ⋯ menu → Report. You get a case number to quote, and enough pending reports pull the balloon down automatically. The same menu has Report user for accounts.</p>
+  <h2>Code &amp; issues</h2>
+  <p><a href="https://github.com/pashaswallowtail/balloon-sky" target="_blank" rel="noopener">github.com/pashaswallowtail/balloon-sky</a></p>
+  <div class="kv"><span>Owner</span><b>Pasha</b></div>
+  <div class="kv"><span>Time zone</span><b>UTC+8</b></div>
+  <div class="kv"><span>Bug reports</span><b>Include the red error line</b></div>
+  <a class="cta" href="./index.html">Enter the sky ↗</a>
+  <div class="foot">© Balloon Sky · <a href="./about.html">About</a> · <a href="./index.html#/contact">in-app version</a></div>
+</main>
+</body>
+</html>
