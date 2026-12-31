@@ -398,6 +398,20 @@
 
   .stopchips{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 8px}
   .stopchips button{width:22px;height:22px;border-radius:50%;border:2px solid rgba(255,255,255,.85);cursor:pointer;box-shadow:0 2px 8px rgba(10,40,70,.18)}
+  .presets{display:grid;grid-template-columns:repeat(4,1fr);gap:7px;margin:8px 0 4px}
+  .presets button{height:28px;border-radius:9px;border:1.6px solid rgba(255,255,255,.85);cursor:pointer;
+    box-shadow:0 2px 8px rgba(10,40,70,.14);transition:transform .16s var(--ease)}
+  .presets button:active{transform:scale(.94)}
+  .presets button.active{box-shadow:0 0 0 2px var(--accent),0 3px 10px rgba(10,40,70,.2)}
+  .slots{display:grid;grid-template-columns:repeat(4,1fr);gap:7px;margin:8px 0 4px}
+  .slot{display:flex;align-items:center;gap:5px;padding:5px 6px;border-radius:10px;
+    background:rgba(255,255,255,.6);border:1px solid rgba(255,255,255,.85)}
+  .slot span{font-size:9.5px;font-weight:800;color:var(--ink-3);font-variant-numeric:tabular-nums;min-width:11px}
+  .slot input{width:100%;height:20px;padding:0;border:none;background:none;cursor:pointer;
+    -webkit-appearance:none;appearance:none}
+  .slot input::-webkit-color-swatch-wrapper{padding:0}
+  .slot input::-webkit-color-swatch{border:none;border-radius:6px}
+  .slot input::-moz-color-swatch{border:none;border-radius:6px}
   .swrow{margin-top:16px}
   .swrow .mini{font-size:10px;font-weight:700;letter-spacing:.16em;color:var(--ink-3);
     text-transform:uppercase;margin-bottom:9px}
@@ -1129,6 +1143,10 @@ window.addEventListener('error', function (ev) {
         <div class="mini" id="lblC" style="margin:12px 0 2px" hidden><span>EXTRA STOPS · UP TO 12 COLOURS</span></div>
         <div class="stopchips" id="stopChips" hidden></div>
         <div class="swatches" id="swatchesC" hidden></div>
+        <div class="mini" id="lblP" style="margin:12px 0 2px" hidden><span>12 PRESET BLENDS</span></div>
+        <div class="presets" id="gradPresets" hidden></div>
+        <div class="mini" id="lblS" style="margin:12px 0 2px" hidden><span>12 CUSTOM COLOURS</span></div>
+        <div class="slots" id="gradSlots" hidden></div>
       </div>
       <div class="sheet-foot">
         <span class="cnt" id="counter">0/140</span>
@@ -4589,15 +4607,59 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   markB(bNodes[6]);
   paintB();
 
-  /* ---- extra gradient stops (up to 5 colours total) ---- */
+  /* ---- gradient colours: twelve stops, twelve presets, twelve pickers ---- */
+  var MAXC = 12;
   var pendingCols = [];
   var swatchesC = $('swatchesC'), stopChips = $('stopChips');
+  var gradPresets = $('gradPresets'), gradSlots = $('gradSlots');
+  var PRESET_BLENDS = [
+    ['#ff2d55', '#ffb700', '#00c98a', '#2b5bff'],
+    ['#2b1055', '#7b2ff7', '#ff5f6d', '#ffd166'],
+    ['#032b44', '#0a84ff', '#00d2d3', '#c8fff2'],
+    ['#ff9ecd', '#ffd1e8', '#c7a4ff', '#7ae0ff'],
+    ['#0d3b66', '#2ec4b6', '#a8f0c6', '#fbfff1'],
+    ['#3d0000', '#c1121f', '#ff7b00', '#ffe066'],
+    ['#0b132b', '#3a86ff', '#8be9fd', '#b5179e'],
+    ['#ff7a59', '#ffb385', '#ffd9c0', '#fff3e0'],
+    ['#2e0f4a', '#7d3cff', '#c77dff', '#f5d0fe'],
+    ['#003049', '#0077b6', '#48cae4', '#e0fbfc'],
+    ['#2b1a00', '#b8860b', '#ffd700', '#fff8dc'],
+    ['#08131f', '#2c5364', '#7fa7c9', '#eaf3fb']
+  ];
+  /* a four-anchor blend spread out to the full twelve stops */
+  function spread12(anchors) {
+    var out = [];
+    for (var i = 0; i < MAXC; i++) {
+      var t = i / (MAXC - 1) * (anchors.length - 1);
+      var k = Math.floor(t), f = t - k;
+      var a = anchors[k], b = anchors[Math.min(anchors.length - 1, k + 1)];
+      out.push(mixHex(a, b, f));
+    }
+    return out;
+  }
+  /* what the twelve pickers currently stand for — gaps filled in smoothly */
+  function colors12() {
+    var mid = pendingCols.slice(0, MAXC - 2);
+    var need = MAXC - 2, out = [pendingColor];
+    for (var i = 0; i < need; i++) {
+      out.push(i < mid.length ? mid[i] : mixHex(pendingColor, pendingColorB, (i + 1) / (need + 1)));
+    }
+    out.push(pendingColorB);
+    return out;
+  }
+  function fillTwelve() {
+    if (pendingCols.length >= MAXC - 2) return;
+    pendingCols = colors12().slice(1, MAXC - 1);
+  }
   function paintStops() {
+    var on = pendGrad;
     stopChips.innerHTML = '';
-    stopChips.hidden = !pendGrad;
-    swatchesC.hidden = !pendGrad;
-    $('lblB').hidden = !pendGrad;
-    $('lblC').hidden = !pendGrad;
+    stopChips.hidden = !on;
+    swatchesC.hidden = !on;
+    ['lblB', 'lblC', 'lblP', 'lblS'].forEach(function (id) { if ($(id)) $(id).hidden = !on; });
+    if (gradPresets) gradPresets.hidden = !on;
+    if (gradSlots) gradSlots.hidden = !on;
+    if (!on) return;
     pendingCols.forEach(function (col, i) {
       var b = document.createElement('button');
       b.type = 'button';
@@ -4611,6 +4673,81 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       });
       stopChips.appendChild(b);
     });
+    paintSlots();
+  }
+  function paintPresets() {
+    if (!gradPresets) return;
+    gradPresets.innerHTML = '';
+    PRESET_BLENDS.forEach(function (anchors, idx) {
+      var cols = spread12(anchors);
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.title = 'Preset ' + (idx + 1) + ' · 12 colours';
+      b.style.background = 'linear-gradient(90deg,' + cols.join(',') + ')';
+      b.addEventListener('click', function () {
+        var c = spread12(anchors);
+        pendingColor = c[0];
+        pendingColorB = c[MAXC - 1];
+        pendingCols = c.slice(1, MAXC - 1);
+        paintB();
+        paintStops();
+        drawPreview();
+        Array.prototype.forEach.call(gradPresets.children, function (x) { x.classList.remove('active'); });
+        b.classList.add('active');
+        toast('Preset ' + (idx + 1) + ' · 12 colours');
+        chime(780, 0.24, 0.05);
+      });
+      gradPresets.appendChild(b);
+    });
+  }
+  function paintSlots() {
+    if (!gradSlots) return;
+    var cols = colors12();
+    if (gradSlots.children.length !== MAXC) {
+      gradSlots.innerHTML = '';
+      for (var i = 0; i < MAXC; i++) {
+        (function (idx) {
+          var lab = document.createElement('label');
+          lab.className = 'slot';
+          var n = document.createElement('span');
+          n.textContent = String(idx + 1);
+          var inp = document.createElement('input');
+          inp.type = 'color';
+          inp.setAttribute('aria-label', 'Colour ' + (idx + 1));
+          inp.addEventListener('input', function () {
+            var v = inp.value;
+            if (idx === 0) pendingColor = v;
+            else if (idx === MAXC - 1) pendingColorB = v;
+            else { fillTwelve(); pendingCols[idx - 1] = v; }
+            paintB();
+            stopChips.hidden = false;
+            stopChips.innerHTML = '';
+            pendingCols.forEach(function (col, k) {
+              var b = document.createElement('button');
+              b.type = 'button';
+              b.style.background = col;
+              b.title = 'Stop ' + (k + 3) + ' · tap to remove';
+              b.addEventListener('click', function () {
+                pendingCols.splice(k, 1);
+                paintStops();
+                drawPreview();
+              });
+              stopChips.appendChild(b);
+            });
+            drawPreview();
+          });
+          lab.appendChild(n);
+          lab.appendChild(inp);
+          gradSlots.appendChild(lab);
+        })(i);
+      }
+    }
+    Array.prototype.forEach.call(gradSlots.children, function (lab, i) {
+      var inp = lab.querySelector('input');
+      if (inp && document.activeElement !== inp) inp.value = cols[i];
+      var dot = lab.style;
+      dot.setProperty('--slot', cols[i]);
+    });
   }
   PALETTE.forEach(function (col) {
     var d = document.createElement('button');
@@ -4619,12 +4756,12 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     d.style.background = col;
     d.setAttribute('aria-label', 'Extra gradient stop');
     d.addEventListener('click', function () {
-      if (pendingCols.length >= 10) { toast('Twelve colours is the max'); return; }
+      if (pendingCols.length >= MAXC - 2) { toast('That is all ' + MAXC + ' colours'); return; }
       pendingCols.push(col);
-      toast('Colours · ' + (2 + pendingCols.length) + '/5');
+      toast('Colours · ' + (2 + pendingCols.length) + '/' + MAXC);
       paintStops();
       drawPreview();
-      chime(760 + pendingCols.length * 90, 0.22, 0.05);
+      chime(760 + pendingCols.length * 70, 0.22, 0.05);
     });
     swatchesC.appendChild(d);
   });
@@ -4633,10 +4770,12 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   pickWrapC.innerHTML = '<span>+</span><input type="color" value="#00c2d1">';
   swatchesC.appendChild(pickWrapC);
   pickWrapC.querySelector('input').addEventListener('change', function (e) {
-    if (pendingCols.length >= 10) return;
+    if (pendingCols.length >= MAXC - 2) { toast('That is all ' + MAXC + ' colours'); return; }
     pendingCols.push(e.target.value);
     paintStops();
+    drawPreview();
   });
+  paintPresets();
   paintStops();
   gradSwitch.classList.toggle('on', pendGrad);
   if (pendGrad) { swatchesB.hidden = false; gmodesEl.hidden = false; paintStops(); }
@@ -4659,14 +4798,27 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     paintB();
     chime(pendGrad ? 900 : 560, 0.3, 0.06);
   });
+  function syncGmode() {
+    var any = false;
+    Array.prototype.forEach.call(gmodesEl.children, function (x) {
+      var on = (parseInt(x.getAttribute('data-mode'), 10) || 0) === (pendMode || 0);
+      x.classList.toggle('active', on);
+      if (on) any = true;
+    });
+    if (!any && gmodesEl.children.length) {
+      gmodesEl.children[0].classList.add('active');
+      pendMode = parseInt(gmodesEl.children[0].getAttribute('data-mode'), 10) || 0;
+    }
+  }
   Array.prototype.forEach.call(gmodesEl.children, function (b) {
     b.addEventListener('click', function () {
-      Array.prototype.forEach.call(gmodesEl.children, function (x) { x.classList.remove('active'); });
-      b.classList.add('active');
       pendMode = parseInt(b.getAttribute('data-mode'), 10) || 0;
+      syncGmode();
+      drawPreview();
       chime(640, 0.26, 0.05);
     });
   });
+  syncGmode();
 
   /* ---- sheets ---- */
   var sheetOpenedAt = 0;
@@ -4715,6 +4867,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       for (var ai = 1; ai <= 10; ai++) pendingCols.push(mixHex(pendingColorB, pendingColor, ai / 11));
     }
     pendMode = t.mode || 0;
+    if (typeof syncGmode === 'function') syncGmode();
     pendFinish = t.fin || 'matte';
     pendPattern = 'none';
     pendShape = t.shape || 'circle';
