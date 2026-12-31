@@ -5312,7 +5312,8 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     var bar = $('pvRoll');
     if (!bar) return;
     var i = rollHist.indexOf(currentId);
-    if (rollHist.length < 2) { bar.classList.remove('show'); return; }
+    /* the strip IS the carousel: show it from the very first roll, otherwise the
+       arrows only appear after two rolls and the feature looks eaten */
     if (i < 0) { bar.classList.remove('show'); return; }
     rollPos = i;
     bar.classList.add('show');
@@ -7098,9 +7099,17 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     if (!auth || !auth.uid || !db.posts || !db.posts.length) return false;
     var meId = auth.uid, changed = false;
     var their = {}, i;
+    /* a balloon the row already carries belongs to whoever authored it there.
+       Re-signing it as mine is refused ("post owner") and, worse, would loop for
+       ever — only balloons the cloud has never seen may be reclaimed. */
+    var inRow = {};
+    if (lastRemoteRow && lastRemoteRow.posts) {
+      lastRemoteRow.posts.forEach(function (q) { if (q && q.id) inRow[q.id] = 1; });
+    }
     for (i = 0; i < db.posts.length; i++) {
       var p = db.posts[i];
       if (!p || !p.uid || p.uid === meId) continue;
+      if (inRow[p.id]) continue;
       if (db.users && db.users[p.uid]) {
         /* a real signed-in account stays untouched; a throw-away anonymous
            profile whose session is gone is this device's to reclaim */
@@ -7132,8 +7141,10 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     return changed;
   }
 
+  var lastPushAt = 0;
   function cloudPush() {
     if (!cloud.on) return;
+    if (Date.now() - lastPushAt < 1200) return;   /* no hammering the row */
     /* no session yet: writing opens one on purpose (a post, a like, a report);
        a plain visit must never create an account just to echo the row back */
     if (!auth || (!auth.token && !auth.refresh)) {
@@ -7170,8 +7181,15 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
         var body = res.body || {};
         if (res.ok && body.ok) {
           pulledOnce = true;
+          cloudDirty = false;      /* a write that landed must not leave the flag up,
+                                      or the next tick shows "Syncing…" for ever */
+          lastPushAt = Date.now();
           cloud.rev = body.rev || cloud.rev;
           setCloudState('Synced · ' + new Date().toLocaleTimeString());
+          /* the revision we just wrote equals the remote one, so the cheap poll
+             will not re-read the row — refresh the numbers here instead of
+             leaving "0 balloons" under a sky that clearly has some */
+          setCounts((db.posts || []).length, Object.keys(db.users || {}).length, cloud.rev);
           return;
         }
         /* the guard refuses a whole payload when one balloon is signed by an
@@ -7200,6 +7218,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
         return;
       }
       cloudDirty = true;
+      setCloudState('Sync will retry…');   /* never leave "Syncing…" hanging for ever */
     })().catch(function () { cloudDirty = true; setCloudState('Sync retrying…'); })
       .then(function () { pushBusy = false; });   /* the 5s loop retries, not a 1.2s hammer */
   }
@@ -7328,7 +7347,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     if (!cloud.on) return;
     if (!document.hidden) cloudPoll();
     if (cloudDirty) cloudPush();
-  }, 900);       /* 23-byte revision check ~1x/second while the tab is in front */
+  }, 450);       /* 23-byte revision check ~2x/second while the tab is in front */
   if (cloud.on) authBootstrap().then(function (ok) {
     if (!ok) return;
     syncMe();

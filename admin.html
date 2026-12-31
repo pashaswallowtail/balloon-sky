@@ -483,6 +483,19 @@
           is not allowed to touch.
         </p>
       </div>
+      <div class="card" style="border-color:#f3c9c9">
+        <h3 style="margin-top:0">Clear the sky</h3>
+        <p class="muted" style="font-size:11.5px;line-height:1.6;margin-top:0">
+          Both buttons write <b>deletion tombstones</b> (<code>meta.removed</code>) and an empty
+          balloon list, then push once. The server accepts tombstones, so every phone drops those
+          balloons on its next read — an empty array alone can never wipe the row.
+        </p>
+        <div class="row">
+          <button class="btn" id="btnClearPosts">Clear every balloon</button>
+          <button class="btn" id="btnClearAll">Clear balloons + accounts</button>
+          <span class="chip" id="clearOut">–</span>
+        </div>
+      </div>
       <div class="card">
         <h3 style="margin-top:0">Owner account</h3>
         <p class="muted" style="font-size:11.5px;line-height:1.6;margin-top:0">
@@ -832,6 +845,59 @@
       }
       $('revChip').innerHTML = 'rev <b>' + rev + '</b>';
       paintAll();
+    });
+  }
+  function clearBalloons(withAccounts) {
+    var ids = (data.posts || []).map(function (p) { return p && p.id; }).filter(Boolean);
+    var uids = Object.keys(data.users || {});
+    var msg = 'Delete ' + ids.length + ' balloon' + (ids.length === 1 ? '' : 's') +
+      (withAccounts ? ' and ' + uids.length + ' account' + (uids.length === 1 ? '' : 's') : '') +
+      ' for every device? This cannot be undone.';
+    if (!window.confirm(msg)) return;
+    var now = Date.now();
+    $('clearOut').textContent = 'pushing…';
+    /* compose the payload from the ROW, not from what this tab happens to hold:
+       pulling first and merging would put the balloons straight back and send them
+       again, which is exactly how a "clear" ended up doing nothing. */
+    pullRaw().then(function (row) {
+      var d = JSON.parse(JSON.stringify((row && row.data) || {}));
+      d.posts = [];
+      d.meta = d.meta || {};
+      var rem = d.meta.removed || {};
+      ids.forEach(function (id) { rem[id] = now; });
+      d.meta.removed = rem;
+      if (withAccounts) {
+        Object.keys(d.users || {}).forEach(function (u) {
+          var ru = d.meta.removedUsers || (d.meta.removedUsers = {});
+          ru[u] = now;
+        });
+        d.users = {};
+      }
+      d.meta.updated = now;
+      data = d;
+      rev = row.rev || 0;
+      return postRaw();
+    }).then(function (r) {
+      if (r && r.ok) return pull();
+      /* never trust this client's reading of the answer: the row itself is the
+         evidence. If those ids are gone after the write, the clear worked. */
+      return pullRaw().then(function (row2) {
+        var left = ((row2 && row2.data && row2.data.posts) || []).filter(function (q) {
+          return q && ids.indexOf(q.id) >= 0;
+        }).length;
+        if (left) {
+          var why = (r && r.body && (r.body.message || r.body.reason)) || ('HTTP ' + (r ? r.status : '?'));
+          throw new Error(String(why));
+        }
+        return pull();
+      });
+    }).then(function () {
+      $('clearOut').textContent = 'cleared ' + ids.length + (withAccounts ? ' + ' + uids.length : '');
+      toast('Cleared ' + ids.length + ' balloons' + (withAccounts ? ' and ' + uids.length + ' accounts' : ''));
+      paintAll();
+    }).catch(function (e) {
+      $('clearOut').textContent = 'failed: ' + e.message;
+      toast('Clear failed: ' + e.message);
     });
   }
   function save() {
@@ -1716,6 +1782,10 @@
       .then(function (r) { $('testOut').className = 'chip ' + (r.ok ? 'ok' : 'bad'); $('testOut').textContent = 'HTTP ' + r.status; })
       .catch(function () { $('testOut').className = 'chip bad'; $('testOut').textContent = 'failed'; });
   });
+  try {
+    $('btnClearPosts').addEventListener('click', function () { clearBalloons(false); });
+    $('btnClearAll').addEventListener('click', function () { clearBalloons(true); });
+  } catch (e) {}
   $('btnReload').addEventListener('click', function () { pull().then(function () { toast('Reloaded from the cloud'); }).catch(function () {}); });
   $('btnSave').addEventListener('click', function () { save(); toast('Syncing…'); });
 
