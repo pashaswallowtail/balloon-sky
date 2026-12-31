@@ -7149,6 +7149,13 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
           /* only a real local edit is worth a write — a plain refresh must not
              open an account just to echo the row back */
           if (cloudDirty) cloudPush();
+          else if (db.posts.length > lastRemotePosts) {
+            /* the shared row came back thinner than what this device holds — a
+               stale or broken writer wiped it. Put our copy back up. */
+            cloudDirty = true;
+            setCloudState('Restoring the sky…');
+            cloudPush();
+          }
         }).catch(function () { setCloudState('Sync retrying…'); })
           .then(function () { pullBusy = false; });
   }
