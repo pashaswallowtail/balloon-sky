@@ -761,8 +761,15 @@
       if (!r || !r.ok) {
         var why = (r && r.body && (r.body.message || r.body.reason)) || ('HTTP ' + (r ? r.status : '?'));
         if (r && r.body && r.body.reason === 'stale') {
+          /* somebody else wrote between our read and our write: fold their row in
+             and publish again — the owner should never have to press Sync twice */
           mergeRemote(r.body.data); rev = r.body.rev || rev;
-          throw new Error('another device wrote first — press Sync now again');
+          if (attempt < 3) return postRaw().then(function (r2) {
+            if (r2 && r2.ok) return null;
+            var why2 = (r2 && r2.body && (r2.body.message || r2.body.reason)) || ('HTTP ' + (r2 ? r2.status : '?'));
+            throw new Error(String(why2));
+          });
+          throw new Error('another device keeps writing — press Sync now again');
         }
         throw new Error(String(why));
       }

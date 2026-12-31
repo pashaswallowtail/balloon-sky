@@ -7048,7 +7048,19 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     if (!cloud.on) return;
     /* no session yet: writing opens one on purpose (a post, a like, a report);
        a plain visit must never create an account just to echo the row back */
-    if (!auth || (!auth.token && !auth.refresh)) { return; }
+    if (!auth || (!auth.token && !auth.refresh)) {
+      /* a visitor's first balloon used to sit on this device for ever: the push
+         was skipped because no session existed yet. Open one now, then publish. */
+      if (!cloudDirty || signingUp) return;
+      signingUp = true;
+      authEnsure().then(function (ok) {
+        signingUp = false;
+        if (!ok) { setCloudState('Sync blocked: no session'); return; }
+        syncMe();
+        cloudPush();
+      }).catch(function () { signingUp = false; });
+      return;
+    }
     /* and never write before the first read landed: a device whose local store
        is still empty would otherwise push an empty sky over everybody's data */
     if (!pulledOnce) { return; }
@@ -7091,6 +7103,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       .then(function () { pushBusy = false; });   /* the 5s loop retries, not a 1.2s hammer */
   }
 
+  var signingUp = false;
   var pullBusy = false;
   function cloudPull() {
     if (!cloud.on || pullBusy) return;
@@ -7161,7 +7174,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
         var rv = rows[0].rev || 0;
         /* a visitor has nothing to push: an old dirty flag must not force a
            full download on every tick */
-        var wantsPush = cloudDirty && auth && (auth.token || auth.refresh);
+        var wantsPush = cloudDirty;
         if (rv === cloud.rev && !wantsPush) { paintOnline(); return; }
         cloudPull();
       })
@@ -7171,7 +7184,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     if (!cloud.on) return;
     if (!document.hidden) cloudPoll();
     if (cloudDirty) cloudPush();
-  }, 1500);      /* cheap revision check every 1.5s while the tab is in front */
+  }, 900);       /* 23-byte revision check ~1x/second while the tab is in front */
   if (cloud.on) authBootstrap().then(function (ok) {
     if (!ok) return;
     syncMe();
