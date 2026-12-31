@@ -6758,8 +6758,10 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       .then(function () { pushBusy = false; });   /* the 5s loop retries, not a 1.2s hammer */
   }
 
+  var pullBusy = false;
   function cloudPull() {
-    if (!cloud.on) return;
+    if (!cloud.on || pullBusy) return;
+    pullBusy = true;
     /* reading never needs an account: the row is public to the publishable key,
        so a visitor no longer turns into a stored anonymous user just by arriving */
     (function () {
@@ -6781,9 +6783,9 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       }
       return once(false);
     })().then(function (rows) {
-          if (!rows || !rows.length) return;
+          if (!rows || !rows.length) { pullBusy = false; return; }
           var row = rows[0];
-          if (!row || !row.data || !row.data.posts) return;
+          if (!row || !row.data || !row.data.posts) { pullBusy = false; return; }
           pulledOnce = true;
           lastRemotePosts = (row.data.posts || []).length;
           var localRev = (db.meta && db.meta.rev) || 0;
@@ -6801,7 +6803,8 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
           /* only a real local edit is worth a write — a plain refresh must not
              open an account just to echo the row back */
           if (cloudDirty) cloudPush();
-        }).catch(function () { setCloudState('Sync retrying…'); });
+        }).catch(function () { setCloudState('Sync retrying…'); })
+          .then(function () { pullBusy = false; });
   }
   function setCloudState(txt) {
     var el = $('sbState');
@@ -6813,17 +6816,23 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   /* cheap check first: ask only for the revision, and download the row only when
      it actually changed. Pulling the whole row (with photo payloads) every tick
      was what made the other device feel slow. */
+  var pollBusy = false;
   function cloudPoll() {
-    if (!cloud.on) return;
+    if (!cloud.on || pollBusy) return;      /* one cheap check in flight at a time */
+    pollBusy = true;
     fetch(cloudBase() + '?id=eq.main&select=rev', { headers: cloudHead() })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (rows) {
+        pollBusy = false;
         if (!rows || !rows.length) { cloudPull(); return; }
         var rv = rows[0].rev || 0;
-        if (rv === cloud.rev && !cloudDirty) { paintOnline(); return; }
+        /* a visitor has nothing to push: an old dirty flag must not force a
+           full download on every tick */
+        var wantsPush = cloudDirty && auth && (auth.token || auth.refresh);
+        if (rv === cloud.rev && !wantsPush) { paintOnline(); return; }
         cloudPull();
       })
-      .catch(function () { cloudPull(); });
+      .catch(function () { pollBusy = false; cloudPull(); });
   }
   setInterval(function () {
     if (!cloud.on) return;
