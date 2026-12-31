@@ -278,6 +278,17 @@
     border:1px dashed rgba(23,58,88,.28);background:rgba(255,255,255,.6);color:#173a58;
     font:600 12.5px Quicksand,sans-serif}
   .ed-addph:active{transform:scale(.99)}
+  .ed-look{margin-top:14px;display:flex;flex-direction:column;gap:10px}
+  .ed-line{display:flex;align-items:center;gap:10px}
+  .ed-lab{flex:0 0 52px;font:600 11px Quicksand,sans-serif;color:rgba(23,58,88,.66);letter-spacing:.02em}
+  .ed-sws{display:flex;flex-wrap:wrap;gap:6px}
+  .ed-sws .sw{width:22px;height:22px;border-radius:50%;border:2px solid rgba(255,255,255,.9);cursor:pointer;
+    box-shadow:0 2px 5px rgba(8,30,58,.18)}
+  .ed-sws .sw.active{outline:2px solid #173a58;outline-offset:1px}
+  .ed-chips{display:flex;flex-wrap:wrap;gap:6px}
+  .ed-chips .ec{padding:5px 9px;border-radius:10px;border:none;cursor:pointer;
+    background:rgba(255,255,255,.62);color:#173a58;font:600 10.5px Quicksand,sans-serif}
+  .ed-chips .ec.active{background:#173a58;color:#fff}
 
   .dots{display:flex;gap:8px;flex-wrap:wrap}
   .dot{width:24px;height:24px;border-radius:50%;cursor:pointer;border:2px solid transparent;
@@ -1488,6 +1499,12 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       <div class="edit-photos" id="editPhotos"></div>
       <button class="ed-addph" id="editAddPhoto" type="button">＋ Add photo</button>
       <input type="file" id="editFileInput" accept="image/*" multiple hidden>
+      <div class="ed-look">
+        <div class="ed-line"><span class="ed-lab">Colour</span><div class="ed-sws" id="edColors"></div></div>
+        <div class="ed-line"><span class="ed-lab">Shape</span><div class="ed-chips" id="edShapes"></div></div>
+        <div class="ed-line"><span class="ed-lab">Finish</span><div class="ed-chips" id="edFinish"></div></div>
+        <div class="ed-line"><span class="ed-lab">Print</span><div class="ed-chips" id="edPattern"></div></div>
+      </div>
       <div class="sheet-foot" style="padding:14px 0 0">
         <span class="cnt" id="editNote">Photos and words can change — colour and shape stay.</span>
         <button class="primary" id="editSave" type="button">Save</button>
@@ -2122,6 +2139,11 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
 
     if (mine) h += '<div style="padding:6px 0 4px"><button class="set-btn" id="profEdit">Edit profile</button></div>';
     else h += '<div style="padding:6px 0 4px"><button class="set-btn danger" id="profReport">Report this user</button></div>';
+    if (!mine && isOwner) {
+      h += '<div style="padding:0 0 6px"><button class="set-btn danger" id="profBan">' +
+        (u.banned ? 'Reinstate this account' : 'Suspend this account') + '</button></div>';
+      h += '<div style="padding:0 0 12px"><button class="set-btn danger" id="profDel">Delete this account</button></div>';
+    }
 
     $('profTitle').textContent = mine ? 'Your profile' : 'Profile';
     $('profBody').innerHTML = h;
@@ -2144,6 +2166,10 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     });
     var ed = $('profEdit');
     if (ed) ed.addEventListener('click', function () { openSettings(); });
+    var bn = $('profBan');
+    if (bn) bn.addEventListener('click', function () { toggleBanUser(u.id); });
+    var dp = $('profDel');
+    if (dp) dp.addEventListener('click', function () { deleteUserAccount(u.id); });
     var rp = $('profReport');
     if (rp) rp.addEventListener('click', function () {
       reportTarget = null;
@@ -2158,6 +2184,93 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   }
 
   /* ---------- settings ---------- */
+  /* ---------------- owner moderation ----------------
+     Moderation writes are built from a read taken immediately before the write and
+     sent as that same row plus one change. Going through the local cache instead is
+     how an owner session once deleted every account it had not pulled yet. */
+  async function pushRowEdit(fn) {
+    var base = String(cloud.url || '').replace(/\/+$/, '');
+    if (!base || !auth || !auth.token) return null;
+    try {
+      var r = await fetch(base + '/rest/v1/bs_state?id=eq.main&select=rev,data', { headers: { apikey: cloud.key } });
+      if (!r.ok) return null;
+      var row = (await r.json())[0];
+      if (!row || !row.data) return null;
+      var data = JSON.parse(JSON.stringify(row.data));
+      fn(data);
+      var res = await fetch(base + '/rest/v1/rpc/bs_apply', {
+        method: 'POST',
+        headers: { apikey: cloud.key, Authorization: 'Bearer ' + auth.token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ p_row: 'main', p_data: data, p_rev: null })
+      });
+      if (!res.ok) return null;
+      var body = await res.json();
+      return body && body.ok ? body : null;
+    } catch (e) { return null; }
+  }
+
+  function syncUserEverywhere(uid, patch, gone) {
+    var list = [db.users, (lastRemoteRow && lastRemoteRow.users) || null];
+    list.forEach(function (m) {
+      if (!m) return;
+      if (gone) { delete m[uid]; return; }
+      if (m[uid]) { Object.keys(patch).forEach(function (k) { m[uid][k] = patch[k]; }); }
+    });
+    (db.posts || []).forEach(function (p) {
+      if (gone && p.uid === uid) return;
+    });
+  }
+
+  function toggleBanUser(uid) {
+    var u = db.users[uid];
+    if (!u) return;
+    var want = !u.banned;
+    u.banned = want;
+    u.upd = Date.now();
+    writeStore();
+    renderProfile();
+    toast(want ? 'Suspending this account…' : 'Reinstating this account…');
+    chime(want ? 320 : 780, 0.3, 0.06);
+    pushRowEdit(function (d) {
+      if (!d.users || !d.users[uid]) return;
+      if (want) d.users[uid].banned = true; else delete d.users[uid].banned;
+      d.users[uid].upd = Date.now();
+    }).then(function (ok) {
+      toast(ok ? (want ? 'Account suspended — it can read, not write' : 'Account reinstated')
+               : 'Could not reach the server — try again');
+      if (ok) lastRemoteRow = null;
+    });
+  }
+
+  function deleteUserAccount(uid) {
+    if (!cloud.url || !auth.token) { toast('No connection — try again in a moment'); return; }
+    var name = (db.users[uid] && db.users[uid].name) || 'account';
+    toast('Removing @' + name + '…');
+    var base = String(cloud.url || '').replace(/\/+$/, '');
+    fetch(base + '/rest/v1/rpc/bs_del_account', {
+      method: 'POST',
+      headers: { apikey: cloud.key, Authorization: 'Bearer ' + auth.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ p_uid: uid })
+    }).catch(function () { return null; });
+    pushRowEdit(function (d) {
+      if (d.users) delete d.users[uid];
+    }).then(function (ok) {
+      if (!ok && !$('profile').classList.contains('show')) return;
+      if (ok) {
+        setTimeout(function () { try { cloudPush(true); } catch (e9) {} }, 300);
+      }
+      syncUserEverywhere(uid, {}, true);
+      db.posts = (db.posts || []).filter(function (p) { return p && p.uid !== uid; });
+      state.posts = db.posts;
+      writeStore();
+      try { rebuildBalloons(); } catch (e) {}
+      updateCount();
+      closeSheets();
+      toast(ok ? ('@' + name + ' removed from the sky') : 'Could not remove it — try again');
+      chime(400, 0.4, 0.08);
+    });
+  }
+
   function paintSettings() {
     if (!me) return;
     var u = db.users[me.id];
@@ -5622,6 +5735,12 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       for (var i = 0; i < state.posts.length; i++) if (state.posts[i].id === editTargetId) p = state.posts[i];
       if (!p) { hideSheetEl($('editPost')); return; }
       p.text = $('editText').value.trim();
+      /* the look is editable exactly like at posting time */
+      p.color = editLook.color;
+      p.shape = editLook.shape;
+      p.finish = editLook.finish;
+      p.pattern = editLook.pattern;
+      if (p.gradMode && !p.color2) p.color2 = editLook.color;
       /* photos behave exactly like they do in the composer: drop any of them,
          take new ones, and only then save */
       p.photos = editPhotos.slice();
@@ -5631,11 +5750,52 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       hideSheetEl($('editPost'));
       mask.classList.remove('show');
       document.body.classList.remove('sheet-open');
+      try { rebuildBalloons(); } catch (e1) {}
+      try { if (state.pure) pureLayout(); } catch (e2) {}
       openPost(p.id);
       toast('Edited');
       chime(860, 0.3, 0.05);
     });
   })();
+
+  /* ---- look editing inside the edit sheet: same options the composer offers ---- */
+  var EDIT_SHAPES = ['circle', 'oval', 'heart', 'star', 'cloud', 'drop', 'flower'];
+  var EDIT_FINISH = ['matte', 'foil', 'latex'];
+  var EDIT_PATTERN = ['none', 'dots', 'stripes', 'checker', 'face'];
+  var editLook = { color: '#ff2d55', shape: 'circle', finish: 'matte', pattern: 'none' };
+  function renderEditLook() {
+    var cw = $('edColors');
+    if (cw) {
+      cw.innerHTML = '';
+      PALETTE.forEach(function (c) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'sw' + (String(c).toLowerCase() === String(editLook.color).toLowerCase() ? ' active' : '');
+        b.style.background = c;
+        b.setAttribute('aria-label', c);
+        b.addEventListener('click', function () { editLook.color = c; renderEditLook(); });
+        cw.appendChild(b);
+      });
+    }
+    function chips(id, list, key, labelFn) {
+      var box = $(id);
+      if (!box) return;
+      box.innerHTML = '';
+      list.forEach(function (v) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'ec' + (editLook[key] === v ? ' active' : '');
+        b.textContent = labelFn ? labelFn(v) : v;
+        b.addEventListener('click', function () { editLook[key] = v; renderEditLook(); });
+        box.appendChild(b);
+      });
+    }
+    chips('edShapes', EDIT_SHAPES, 'shape', function (v) { return v.charAt(0).toUpperCase() + v.slice(1); });
+    chips('edFinish', EDIT_FINISH, 'finish', function (v) { return v.charAt(0).toUpperCase() + v.slice(1); });
+    chips('edPattern', EDIT_PATTERN, 'pattern', function (v) {
+      return v === 'none' ? 'Plain' : (v === 'face' ? 'Smiley' : v.charAt(0).toUpperCase() + v.slice(1));
+    });
+  }
 
   /* ---- photo editing inside the edit sheet ---- */
   var editPhotos = [];
@@ -5735,6 +5895,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     /* a visitor who has not written anything yet still owns what the session says */
     var aid = actorNow() || (auth && auth.uid) || null;
     if (!aid) return false;
+    if (isOwner) return true;                       /* the owner moderates any comment anywhere */
     if (c && c.uid === aid) return true;
     return !!(p && p.uid === aid);
   }
@@ -6069,6 +6230,8 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       $('editText').value = p.text || '';
       editPhotos = ((p.photos && p.photos.length) ? p.photos.slice() : (p.photo ? [p.photo] : []));
       renderEditPhotos();
+      editLook = { color: p.color || '#ff2d55', shape: p.shape || 'circle', finish: p.finish || 'matte', pattern: p.pattern || 'none' };
+      renderEditLook();
       $('postView').classList.remove('show');
       showSheet($('editPost'));
       setTimeout(function () { $('editText').focus(); }, 260);
@@ -6985,6 +7148,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       var was = isOwner;
       isOwner = v === true;
       document.body.classList.toggle('is-owner', isOwner);
+      if (isOwner && !was && $('profile').classList.contains('show')) { try { renderProfile(); } catch (e3) {} }
       if (isOwner && !was && state.selectedId) {
         var sp = null;
         for (var i = 0; i < state.posts.length; i++) if (state.posts[i].id === state.selectedId) sp = state.posts[i];
@@ -6992,6 +7156,13 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       }
     }).catch(function () {});
   }
+  /* the answer can arrive after the first paint (or after a token refresh):
+     keep asking until it is settled, so the owner tools never silently vanish */
+  setInterval(function () {
+    if (!auth || !auth.token || !cloud.url) return;
+    if (isOwner) return;
+    try { checkOwner(); } catch (e4) {}
+  }, 4000);
   function authSave() { try { localStorage.setItem(AUTH_KEY, JSON.stringify(auth)); } catch (e) {} }
   function authLoad() {
     try {
@@ -7321,18 +7492,31 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   var lastRemotePosts = 0;     /* how many balloons the row had on that read */
   /* anonymous posters keep a throw-away profile in this browser only: the row
      stores named accounts, so a busy sky never fills up with "Anonymous" rows */
+  var deletedUsers = {};   /* accounts the owner removed on purpose this session */
   function pushPayload() {
     var users = {}, kept = 0, dropped = 0;
     var mine = myUids();
     if (auth && auth.uid) mine = mine.concat([auth.uid]);
+    /* the row already holds accounts this device may never have seen. Send them
+       back untouched and let local edits sit on top: an owner session is admin on
+       the server side, and there a missing key reads as "delete that account". */
+    if (!lastRemoteRow) return null;
+    Object.keys((lastRemoteRow.users || {})).forEach(function (k) {
+      if (deletedUsers[k]) return;            /* a deliberate removal must actually ship */
+      var u = lastRemoteRow.users[k];
+      if (u && !u.guest) { users[k] = u; kept++; }
+    });
     Object.keys(db.users || {}).forEach(function (k) {
       var u = db.users[k];
       if (!u) return;
       if (u.guest) { dropped++; return; }
-      /* posting a profile that is not mine is refused outright by the guard
-         ("create a profile for somebody else") and takes the whole push with it —
-         their profiles already live in the row, so simply do not resend them */
-      if (mine.indexOf(k) < 0) { dropped++; return; }
+      if (deletedUsers[k]) { dropped++; return; }
+      if (!users[k] && mine.indexOf(k) < 0) {
+        /* posting a profile that is not mine is refused outright by the guard
+           ("create a profile for somebody else") and takes the whole push with
+           it — their profiles already live in the row, so do not resend them */
+        dropped++; return;
+      }
       users[k] = u; kept++;
     });
     var out = {};
@@ -7346,7 +7530,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     if (lastRemoteRow && lastRemoteRow.posts) {
       lastRemoteRow.posts.forEach(function (q) { if (q && q.id) rowAuthor[q.id] = q.uid || ''; });
     }
-    if (Object.keys(rowAuthor).length) {
+    if (Object.keys(rowAuthor).length && !isOwner) {
       out.posts = (out.posts || []).filter(function (p) {
         if (!p || !p.id) return false;
         if (!(p.id in rowAuthor)) return true;
@@ -7375,6 +7559,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   }
   function adoptOrphans(force) {
     if (!auth || !auth.uid || !db.posts || !db.posts.length) return false;
+    if (isOwner) return false;   /* moderation never re-signs somebody else's balloon */
     var meId = auth.uid, changed = false;
     var their = {}, i;
     /* a balloon the row already carries belongs to whoever authored it there.
@@ -7454,9 +7639,9 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     return changed;
   }
 
-  function cloudPush() {
+  function cloudPush(force) {
     if (!cloud.on) return;
-    if (Date.now() - lastPushAt < 1200) return;   /* no hammering the row */
+    if (!force && Date.now() - lastPushAt < 1200) return;   /* no hammering the row */
     /* no session yet: writing opens one on purpose (a post, a like, a report);
        a plain visit must never create an account just to echo the row back */
     if (!auth || (!auth.token && !auth.refresh)) {
@@ -7479,7 +7664,24 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       var remoteHas = lastRemotePosts > 0;
       if (remoteHas) { setCloudState('Waiting for the sky…'); return; }
     }
+    /* a moderation write rewrites the profile list, so it must be based on a read
+       taken right now: an older snapshot would silently drop the accounts that
+       signed up in between */
+    async function rowFresh() {
+      try {
+        var b0 = String(cloud.url || '').replace(/\/+$/, '');
+        var r0 = await fetch(b0 + '/rest/v1/bs_state?id=eq.main&select=rev,data', { headers: { apikey: cloud.key } });
+        if (!r0.ok) return null;
+        var a0 = await r0.json();
+        var w0 = a0 && a0[0];
+        if (!w0 || !w0.data) return null;
+        return { rev: w0.rev, posts: w0.data.posts || [], users: w0.data.users || {} };
+      } catch (e0) { return null; }
+    }
+
     if (pushBusy) { cloudDirty = true; return; }
+    /* moderation writes carry the whole profile list; without a fresh read of the
+       row that list would look like "delete everybody else" */
     pushBusy = true;
     adoptOrphans();
     setCloudState('Syncing…');
@@ -7489,10 +7691,19 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       for (rounds = 0; rounds < 4; rounds++) {
         noteUid(auth && auth.uid);
         adoptOrphans(rounds > 0);       /* a retry may run under a brand-new session */
-        var res = await rpc('bs_apply', { p_row: 'main', p_data: pushPayload(), p_rev: cloud.rev || null });
+        if (isOwner) {
+          var fr = await rowFresh();
+          if (!fr) { pushBusy = false; setCloudState('Waiting for the sky…'); return; }
+          lastRemoteRow = fr;
+        }
+        var payload = pushPayload();
+        if (!payload) { pushBusy = false; setCloudState('Waiting for the sky…'); return; }
+        var res = await rpc('bs_apply', { p_row: 'main', p_data: payload, p_rev: cloud.rev || null });
         var body = res.body || {};
         if (res.ok && body.ok) {
           pulledOnce = true;
+          deletedUsers = {};          /* the removal landed, stop omitting them */
+          lastRemoteRow = null;       /* next write re-reads the row it just changed */
           cloudDirty = false;      /* a write that landed must not leave the flag up,
                                       or the next tick shows "Syncing…" for ever */
           lastPushAt = Date.now();
