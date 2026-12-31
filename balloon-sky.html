@@ -1356,6 +1356,8 @@ window.addEventListener('error', function (ev) {
         <input class="set-in" id="sbKey" placeholder="anon public key">
         <button class="set-btn" id="sbConnect">Connect</button>
         <button class="set-btn ghost" id="sbOff">Turn off cloud sync</button>
+        <button class="set-btn" id="sbNow">Sync now</button>
+        <div class="set-note" id="sbCount">Cloud: — balloons · — accounts</div>
         <div class="set-note" id="sbState">Local only. Connect a Supabase project to sync across devices in real time.</div>
         <details class="sb-sql"><summary>Table SQL</summary>
           <code>create table if not exists bs_state (id text primary key, data jsonb, rev bigint default 0);
@@ -2264,7 +2266,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     }
     if (!me) { $('devHint').textContent = 'Sign in first.'; return; }
     $('devPass').value = '';
-    var r = await fetch(cloud.url.replace(/\/+$/, '') + '/rest/v1/bs_admins?select=uid', { headers: cloudHead() });
+    var r = await fetch(cloud.url.replace(/\/+$/, '') + '/rest/v1/bs_admins?select=uid', { headers: readHead(), cache: 'no-store' });
     var rows = [];
     try { rows = r.ok ? await r.json() : []; } catch (e) {}
     if (rows && rows.length) {
@@ -6102,6 +6104,10 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     if ($('sbKey')) $('sbKey').value = cloud.key || '';
     setCloudState(cloud.on ? 'Connected · syncing every 5s' : 'Local only. Connect a Supabase project to sync across devices.');
   }
+  try {
+    var sbNowBtn = $('sbNow');
+    if (sbNowBtn) sbNowBtn.addEventListener('click', function () { syncNow(); });
+  } catch (e) {}
   $('sbConnect').addEventListener('click', function () {
     var u = ($('sbUrl').value || '').trim(), k = ($('sbKey').value || '').trim();
     if (!/^https?:\/\//.test(u) || !k) { toast('Need a project URL and the anon key'); return; }
@@ -6819,8 +6825,13 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     if (auth.token && auth.exp > Date.now() + 30000) return true;
     if (await authRefresh()) return true;
     var a = await authCall('/signup', { data: { device: deviceId(), app: 'balloon-sky' } });   /* anonymous session: can read + post, tagged with this device */
+    if (!a.ok && (a.status === 401 || a.status === 403) && auth.token) {
+      /* a burned token in storage made the signup itself unauthorised */
+      authForget();
+      a = await authCall('/signup', { data: { device: deviceId(), app: 'balloon-sky' } });
+    }
     var ok = a.ok && authAdopt(a.body);
-    if (ok) claimDevice();          /* fold this device's earlier anonymous accounts away */
+    if (ok) { noteUid(auth.uid); claimDevice(); }          /* fold this device's earlier anonymous accounts away */
     return ok;
   }
   var claimedDevice = false;
@@ -6884,6 +6895,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     if (auth.token) h.Authorization = 'Bearer ' + auth.token;
     return h;
   }
+  function readHead() { return { apikey: cloud.key }; }   /* public read: no session at all */
   function cloudBase() { return cloud.url.replace(/\/+$/, '') + '/rest/v1/bs_state'; }
   /* the one write path: server verifies my rights, then stores the merged row */
   async function rpc(name, args) {
@@ -7047,10 +7059,16 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
      stores named accounts, so a busy sky never fills up with "Anonymous" rows */
   function pushPayload() {
     var users = {}, kept = 0, dropped = 0;
+    var mine = myUids();
+    if (auth && auth.uid) mine = mine.concat([auth.uid]);
     Object.keys(db.users || {}).forEach(function (k) {
       var u = db.users[k];
       if (!u) return;
       if (u.guest) { dropped++; return; }
+      /* posting a profile that is not mine is refused outright by the guard
+         ("create a profile for somebody else") and takes the whole push with it —
+         their profiles already live in the row, so simply do not resend them */
+      if (mine.indexOf(k) < 0) { dropped++; return; }
       users[k] = u; kept++;
     });
     var out = {};
@@ -7063,14 +7081,38 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
      reads it as "posting on behalf of somebody else" and rejects the whole push.
      Adopt those orphans into the session that owns this device, so the sky the
      phone still shows can actually reach the cloud. */
-  function adoptOrphans() {
+  var UIDS_KEY = 'balloonsky.uids.v1';
+  function myUids() {
+    try { var a = JSON.parse(localStorage.getItem(UIDS_KEY) || '[]'); return Array.isArray(a) ? a : []; }
+    catch (e) { return []; }
+  }
+  function noteUid(u) {
+    if (!u) return;
+    var a = myUids();
+    if (a.indexOf(u) >= 0) return;
+    a.push(u);
+    if (a.length > 24) a = a.slice(-24);
+    try { localStorage.setItem(UIDS_KEY, JSON.stringify(a)); } catch (e) {}
+  }
+  function adoptOrphans(force) {
     if (!auth || !auth.uid || !db.posts || !db.posts.length) return false;
     var meId = auth.uid, changed = false;
     var their = {}, i;
     for (i = 0; i < db.posts.length; i++) {
       var p = db.posts[i];
       if (!p || !p.uid || p.uid === meId) continue;
-      if (db.users && db.users[p.uid]) continue;        /* a real account: leave it */
+      if (db.users && db.users[p.uid]) {
+        /* a real signed-in account stays untouched; a throw-away anonymous
+           profile whose session is gone is this device's to reclaim */
+        var prof = db.users[p.uid];
+        if (!(force && (prof.anon || myUids().indexOf(p.uid) >= 0))) continue;
+      }
+      /* a balloon this very device published under an earlier throw-away session
+         (the anonymous account was folded away, or the row was wiped) still
+         belongs to this device: reclaim it instead of letting the guard reject
+         the whole push as "posting for somebody else" — that silent rejection is
+         why a phone kept its own balloons and never got them into the cloud. */
+      if (myUids().indexOf(p.uid) >= 0) { their[p.uid] = 1; continue; }
       their[p.uid] = 1;
     }
     if (!Object.keys(their).length) return false;
@@ -7122,6 +7164,8 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     var rounds = 0;
     (async function () {
       for (rounds = 0; rounds < 4; rounds++) {
+        noteUid(auth && auth.uid);
+        adoptOrphans(rounds > 0);       /* a retry may run under a brand-new session */
         var res = await rpc('bs_apply', { p_row: 'main', p_data: pushPayload(), p_rev: cloud.rev || null });
         var body = res.body || {};
         if (res.ok && body.ok) {
@@ -7129,6 +7173,16 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
           cloud.rev = body.rev || cloud.rev;
           setCloudState('Synced · ' + new Date().toLocaleTimeString());
           return;
+        }
+        /* the guard refuses a whole payload when one balloon is signed by an
+           account that no longer exists ("post as another user"). That single
+           400 is what kept a phone's ballooons on that phone for ever, while
+           the other device kept showing an older, thinner sky. Re-claim those
+           balloons under this session and publish again. */
+        if (/post as another user|NOT_ALLOWED/i.test(String(body.message || body.details || ''))) {
+          adoptOrphans(true);
+          cloud.rev = cloud.rev || 0;
+          continue;
         }
         if (body.reason === 'stale' && body.data) {
           /* another device wrote first: fold it in, then publish again */
@@ -7152,6 +7206,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
 
   var signingUp = false;
   var pullBusy = false;
+  var lastRemoteRow = null;
   function cloudPull() {
     if (!cloud.on || pullBusy) return;
     pullBusy = true;
@@ -7159,7 +7214,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
        so a visitor no longer turns into a stored anonymous user just by arriving */
     (function () {
       function once(retried) {
-        return fetch(cloudBase() + '?id=eq.main&select=rev,data', { headers: cloudHead() })
+        return fetch(cloudBase() + '?id=eq.main&select=rev,data', { headers: readHead(), cache: 'no-store' })
           .then(function (r) {
             if (!r.ok && (r.status === 401 || r.status === 403) && !retried) {
               return authEnsure().then(function (ok) { return ok ? once(true) : []; });
@@ -7181,6 +7236,8 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
           if (!row || !row.data || !row.data.posts) { pullBusy = false; return; }
           pulledOnce = true;
           lastRemotePosts = (row.data.posts || []).length;
+          lastRemoteRow = { rev: row.rev, posts: row.data.posts || [], users: row.data.users || {} };
+          setCounts(lastRemotePosts, Object.keys(row.data.users || {}).length, row.rev);
           var localRev = (db.meta && db.meta.rev) || 0;
           var remoteRev = row.rev || 0;
           if (remoteRev === cloud.rev && !cloudDirty) { paintOnline(); return; }
@@ -7195,10 +7252,21 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
           paintOnline();
           /* only a real local edit is worth a write — a plain refresh must not
              open an account just to echo the row back */
+          /* a balloon this device holds but the row does not carry is invisible
+             to every other phone, no matter how often it polls. Counting alone
+             missed it whenever the row had other people's balloons: 1 local vs 3
+             remote looked "fine" while that one balloon never left this device.
+             Compare ids, not totals, and put the missing ones back up. */
+          var gone = {}, remoteIds = {};
+          (row.data.posts || []).forEach(function (p) { if (p && p.id) remoteIds[p.id] = 1; });
+          (db.meta && db.meta.removed) || {};
+          var rm2 = (db.meta && db.meta.removed) || {};
+          var missing = 0;
+          (db.posts || []).forEach(function (p) {
+            if (p && p.id && !remoteIds[p.id] && !rm2[p.id]) missing++;
+          });
           if (cloudDirty) cloudPush();
-          else if (db.posts.length > lastRemotePosts) {
-            /* the shared row came back thinner than what this device holds — a
-               stale or broken writer wiped it. Put our copy back up. */
+          else if (missing) {
             cloudDirty = true;
             setCloudState('Restoring the sky…');
             cloudPush();
@@ -7206,6 +7274,28 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
         }).catch(function () { setCloudState('Sync retrying…'); })
           .then(function () { pullBusy = false; });
   }
+  function setCounts(nPosts, nUsers, rev) {
+    var el = $('sbCount');
+    if (!el) return;
+    el.textContent = 'Cloud: ' + nPosts + ' balloon' + (nPosts === 1 ? '' : 's') +
+      ' · ' + nUsers + ' account' + (nUsers === 1 ? '' : 's') + (rev ? ' · rev ' + rev : '');
+  }
+  async function syncNow() {
+    if (!cloud.on) { setCloudState('Cloud sync is off'); return; }
+    setCloudState('Syncing…');
+    var ok = await authEnsure();
+    if (!ok) { setCloudState('Sync blocked: no session'); return; }
+    noteUid(auth.uid);
+    adoptOrphans();
+    cloudDirty = true;
+    await cloudPull();
+    cloudPush();
+    setTimeout(function () {
+      var r = lastRemoteRow;
+      if (r) setCounts((r.posts || []).length, Object.keys(r.users || {}).length, r.rev);
+    }, 1200);
+  }
+  window.__bsSyncNow = syncNow;
   function setCloudState(txt) {
     var el = $('sbState');
     if (el) el.textContent = txt;
@@ -7220,7 +7310,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   function cloudPoll() {
     if (!cloud.on || pollBusy) return;      /* one cheap check in flight at a time */
     pollBusy = true;
-    fetch(cloudBase() + '?id=eq.main&select=rev', { headers: cloudHead() })
+    fetch(cloudBase() + '?id=eq.main&select=rev', { headers: readHead(), cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (rows) {
         pollBusy = false;

@@ -185,6 +185,7 @@
     <span class="spacer"></span>
     <span class="chip" id="connChip">checking…</span>
     <span class="chip" id="revChip">rev <b>–</b></span>
+    <span class="chip" id="rowChip" title="what the shared row actually carries right now">row · –</span>
     <button class="btn sm" id="btnTheme" title="Dark mode">🌙</button>
     <button class="btn sm" id="btnReload">Reload</button>
     <button class="btn sm pri" id="btnSave">Sync now</button>
@@ -571,6 +572,16 @@
     var t = $('toast'); t.textContent = msg; t.classList.add('show');
     clearTimeout(toast._t); toast._t = setTimeout(function () { t.classList.remove('show'); }, 2600);
   }
+  function paintRow(row) {
+    try {
+      var el = document.getElementById('rowChip'); if (!el) return;
+      if (!row) { el.innerHTML = 'row · <b>empty</b>'; return; }
+      var d = row.data || {};
+      var np = (d.posts || []).length, nu = Object.keys(d.users || {}).length;
+      el.innerHTML = 'row · ' + np + ' balloons · ' + nu + ' accounts';
+      el.title = 'rev ' + (row.rev || '-') + ' · read ' + new Date().toLocaleTimeString();
+    } catch (e) {}
+  }
   function log(msg) { logs.unshift({ t: Date.now(), m: msg }); logs = logs.slice(0, 40); paintLog(); }
   function ago(t) {
     if (!t) return '—';
@@ -762,12 +773,14 @@
   function pull() {
     chip('loading…');
     return pullRaw().then(function (row) {
+      window.__lastRow = row;
       mergeRemote(row.data);
       return row;
     }).then(function (row) {
       rev = row.rev || Date.now();
       chip('connected', 'ok');
       $('revChip').innerHTML = 'rev <b>' + rev + '</b>';
+      paintRow(window.__lastRow);
       paintAll();
       return true;
     }).catch(function (e) {
@@ -805,6 +818,7 @@
     }).then(function () {
       return pullRaw();
     }).then(function (chk) {
+      window.__lastRow = chk || window.__lastRow;
       if (chk && chk.rev && chk.rev !== rev && attempt < 1) {
         mergeRemote(chk.data);
         return syncOnce(attempt + 1);
