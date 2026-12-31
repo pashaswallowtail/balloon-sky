@@ -2201,6 +2201,8 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
         db.meta.hiddenWhy = db.meta.hiddenWhy || {};
         db.meta.hidden[reportTarget.id] = Date.now();
         db.meta.hiddenWhy[reportTarget.id] = 'auto: ' + pend + ' reports';
+        /* gone from this sky at once — the server pulls it for every other device */
+        try { rebuildBalloons(); updateCount(); } catch (e) {}
         scheduleRemote();
       }
     }
