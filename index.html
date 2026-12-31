@@ -2239,6 +2239,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       if (want) d.users[uid].banned = true; else delete d.users[uid].banned;
       d.users[uid].upd = Date.now();
     }).then(function (ok) {
+      needFreshRow = true;
       toast(ok ? (want ? 'Account suspended — it can read, not write' : 'Account reinstated')
                : 'Could not reach the server — try again');
       if (ok) lastRemoteRow = null;
@@ -7505,6 +7506,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   /* anonymous posters keep a throw-away profile in this browser only: the row
      stores named accounts, so a busy sky never fills up with "Anonymous" rows */
   var deletedUsers = {};   /* accounts the owner removed on purpose this session */
+  var needFreshRow = false; /* only moderation writes pay for the extra read */
   function pushPayload() {
     var users = {}, kept = 0, dropped = 0;
     var mine = myUids();
@@ -7653,7 +7655,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
 
   function cloudPush(force) {
     if (!cloud.on) return;
-    if (!force && Date.now() - lastPushAt < 1200) return;   /* no hammering the row */
+    if (!force && Date.now() - lastPushAt < 350) return;   /* no hammering the row */
     /* no session yet: writing opens one on purpose (a post, a like, a report);
        a plain visit must never create an account just to echo the row back */
     if (!auth || (!auth.token && !auth.refresh)) {
@@ -7703,13 +7705,21 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       for (rounds = 0; rounds < 4; rounds++) {
         noteUid(auth && auth.uid);
         adoptOrphans(rounds > 0);       /* a retry may run under a brand-new session */
-        if (isOwner) {
+        if (isOwner && needFreshRow) {
           var fr = await rowFresh();
           if (!fr) { pushBusy = false; setCloudState('Waiting for the sky…'); return; }
           lastRemoteRow = fr;
         }
         var payload = pushPayload();
-        if (!payload) { pushBusy = false; setCloudState('Waiting for the sky…'); return; }
+        if (!payload) {
+          /* the row has not been read yet: keep the change pending instead of
+             throwing it away, then read and try again straight after */
+          pushBusy = false;
+          cloudDirty = true;
+          setCloudState('Waiting for the sky…');
+          cloudPull();
+          return;
+        }
         var res = await rpc('bs_apply', { p_row: 'main', p_data: payload, p_rev: cloud.rev || null });
         var body = res.body || {};
         if (res.ok && body.ok) {
@@ -7883,7 +7893,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     if (!cloud.on) return;
     if (!document.hidden) cloudPoll();
     if (cloudDirty) cloudPush();
-  }, 450);       /* 23-byte revision check ~2x/second while the tab is in front */
+  }, 350);       /* 23-byte revision check ~3x/second while the tab is in front */
   if (cloud.on) authBootstrap().then(function (ok) {
     if (!ok) return;
     syncMe();

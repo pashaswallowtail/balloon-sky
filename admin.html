@@ -863,6 +863,9 @@
       var d = JSON.parse(JSON.stringify((row && row.data) || {}));
       d.posts = [];
       d.meta = d.meta || {};
+      /* a wipe stamp: devices still holding an older copy drop it instead of
+         pushing it back into the empty row */
+      d.meta.wiped = now;
       var rem = d.meta.removed || {};
       ids.forEach(function (id) { rem[id] = now; });
       d.meta.removed = rem;
