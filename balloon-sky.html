@@ -6769,7 +6769,16 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     try { var o = JSON.parse(localStorage.getItem(LIKE_DEV) || '{}'); return (o && typeof o === 'object') ? o : {}; }
     catch (e) { return {}; }
   }
-  function devLikeTaken(scope, aid) { var m = devLikes(), cur = m[scope]; return !!(cur && cur !== aid); }
+  function devLikeTaken(scope, aid) {
+    var m = devLikes(), cur = m[scope];
+    if (!cur || cur === aid) return false;
+    /* the stamp may belong to a throw-away session this device used before signing
+       up. Its like never reached the row (the server only keeps known authors), so
+       refusing the new account here left the heart dead for ever. */
+    var prof = db.users && db.users[cur];
+    if (!prof || prof.guest) return false;
+    return true;
+  }
   function devLikeStamp(scope, aid) {
     var m = devLikes();
     if (aid) m[scope] = aid; else delete m[scope];
@@ -6787,6 +6796,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       if (o && o.refresh) {
         auth.token = o.token || ''; auth.refresh = o.refresh; auth.exp = o.exp || 0;
         auth.uid = o.uid || ''; auth.anon = !!o.anon;
+        if (auth.uid) seenUid = auth.uid;   /* the account this tab starts with */
       }
     } catch (e) {}
   }
@@ -6802,6 +6812,12 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     auth.exp = s.expires_at ? s.expires_at * 1000 : Date.now() + ((s.expires_in || 3600) - 60) * 1000;
     if (s.user && s.user.id) auth.uid = s.user.id;
     if (s.user && typeof s.user.is_anonymous === 'boolean') auth.anon = s.user.is_anonymous;
+    if (auth.uid && seenUid && seenUid !== auth.uid) {
+      try { migrateActor(seenUid, auth.uid); } catch (e) {}
+      try { syncMe(); } catch (e) {}
+      try { cloudDirty = true; } catch (e) {}
+    }
+    if (auth.uid) seenUid = auth.uid;
     auth.ready = true; authSave(); return true;
   }
   async function authCall(path, body, method) {
@@ -6853,6 +6869,44 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
      (a balloon, a like, a save, a comment, a report) we open ONE throw-away
      session for them and keep its profile in this browser only, so the shared
      row never fills up with "Anonymous" accounts. */
+  /* one person, two ids: a guest liked / saved / commented, then signed up and got
+     a different uid. Everything the old id signed is moved over — otherwise the row
+     drops those likes (it only keeps authors it knows) and the device guard then
+     refuses the new account with "one like per device", so the heart looks dead. */
+  function migrateActor(from, to) {
+    if (!from || !to || from === to) return false;
+    var changed = false;
+    (db.posts || []).forEach(function (p) {
+      if (!p) return;
+      if (p.uid === from) { p.uid = to; changed = true; }
+      ['likedBy', 'savedBy'].forEach(function (k) {
+        if (Array.isArray(p[k]) && p[k].indexOf(from) >= 0) {
+          p[k] = p[k].map(function (x) { return x === from ? to : x; })
+            .filter(function (x, i, a) { return a.indexOf(x) === i; });
+          changed = true;
+        }
+      });
+      (function walk(list) {
+        (list || []).forEach(function (c) {
+          if (!c) return;
+          if (c.uid === from) { c.uid = to; changed = true; }
+          if (Array.isArray(c.likedBy) && c.likedBy.indexOf(from) >= 0) {
+            c.likedBy = c.likedBy.map(function (x) { return x === from ? to : x; });
+            changed = true;
+          }
+          walk(c.replies);
+        });
+      })(p.comments);
+    });
+    try {
+      var m = devLikes(), dirty = false;
+      Object.keys(m).forEach(function (k) { if (m[k] === from) { m[k] = to; dirty = true; } });
+      if (dirty) localStorage.setItem(LIKE_DEV, JSON.stringify(m));
+    } catch (e) {}
+    if (changed) { try { localStorage.setItem(DB_KEY, JSON.stringify(db)); } catch (e2) {} }
+    return changed;
+  }
+  var seenUid = '';
   var guestSelf = null;
   function actorNow() { return (me && me.id) || (guestSelf && guestSelf.id) || null; }
   async function actorId() {
@@ -7142,6 +7196,40 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   }
 
   var lastPushAt = 0;
+  /* the guard refuses "comment as another user" just as hard as a foreign post,
+     and that single comment takes the WHOLE push down — a comment typed while the
+     page held an older session made the balloon, the likes and everything else
+     vanish. Re-sign my own comments to this session; drop the ones the row already
+     owns under somebody else. */
+  function repairComments() {
+    if (!auth || !auth.uid || !db.posts) return false;
+    var meId = auth.uid, changed = false;
+    var cloudC = {};
+    if (lastRemoteRow && lastRemoteRow.posts) {
+      lastRemoteRow.posts.forEach(function (q) {
+        (q && q.comments || []).forEach(function (c) { if (c && c.id) cloudC[c.id] = c.uid || ''; });
+      });
+    }
+    var label = (me && me.name) || (guestSelf && guestSelf.name) || 'Anonymous';
+    db.posts.forEach(function (p) {
+      if (!p || !p.comments || !p.comments.length) return;
+      p.comments = p.comments.filter(function (c) {
+        if (!c) return false;
+        var owner = c.uid || '';
+        if (!owner || owner === meId) return true;
+        if (cloudC[c.id] && cloudC[c.id] !== meId) { changed = true; return false; }
+        if (cloudC[c.id] === meId) return true;
+        c.uid = meId; c.name = label; changed = true;      /* mine, just under an older session */
+        return true;
+      });
+    });
+    if (changed) {
+      try { localStorage.setItem(DB_KEY, JSON.stringify(db)); } catch (e) {}
+      try { if (typeof renderPostBody === 'function') adoptRemote(); } catch (e2) {}
+    }
+    return changed;
+  }
+
   function cloudPush() {
     if (!cloud.on) return;
     if (Date.now() - lastPushAt < 1200) return;   /* no hammering the row */
@@ -7199,6 +7287,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
            balloons under this session and publish again. */
         if (/post as another user|NOT_ALLOWED/i.test(String(body.message || body.details || ''))) {
           adoptOrphans(true);
+          repairComments();
           cloud.rev = cloud.rev || 0;
           continue;
         }
@@ -8024,6 +8113,16 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       hide404();
       if (state.landing) enterSky();
       setTimeout(function () { showSheet($(h.slice(2))); }, 120);
+      return;
+    }
+    /* a balloon has its own address (#/p/<id>). Refreshing while one is open used
+       to land on the app's own 404 page — the route was never recognised. */
+    var dm = /^#\/p\/(.+)$/.exec(h);
+    if (dm) {
+      hide404();
+      if (state.landing) enterSky();
+      var did = decodeURIComponent(dm[1]);
+      if (state.selectedId !== did) setTimeout(function () { openPost(did, true); }, 120);
       return;
     }
     if (h && h !== '#' && h !== '#/inside' && h.indexOf('#/') === 0) { show404(); return; }
