@@ -541,7 +541,10 @@
     var h = { apikey: CLOUD.key, 'Content-Type': 'application/json' };
     if (asess.token) h.Authorization = 'Bearer ' + asess.token;
     var r = await fetch(authUrl(pth), { method: method || 'POST', headers: h, body: body ? JSON.stringify(body) : undefined });
-    var j = null; try { j = await r.json(); } catch (e) {}
+    var j = null; try { j = await res.json(); } catch (e) {}
+    /* (this said r.json() — an undefined name — so every save died on a
+       ReferenceError after the POST had already returned 200. That is why the
+       console kept claiming "saved" while the row stayed empty.) */
     return { ok: r.ok, status: r.status, body: j || {} };
   }
   function asessAdopt(j) {
@@ -669,6 +672,20 @@
   /* Same merge rules as the sky: tombstones and hides are unions, so a stale
      device can never resurrect something the console already removed. */
   var jsonbPosts = false;
+  /* id-keyed union of two comment threads (recursive), same rule as the sky */
+  function mergeCmts(a, b, depth) {
+    var out = [], seen = {}, i, c, d;
+    for (i = 0; i < (a || []).length; i++) { c = a[i]; if (c && c.id) { seen[c.id] = c; out.push(c); } }
+    for (i = 0; i < (b || []).length; i++) {
+      c = b[i];
+      if (!c || !c.id) continue;
+      d = seen[c.id];
+      if (!d) { seen[c.id] = c; out.push(c); continue; }
+      if ((c.t || 0) > (d.t || 0)) Object.keys(c).forEach(function (k) { if (k !== 'replies') d[k] = c[k]; });
+      if ((depth || 0) < 2) d.replies = mergeCmts(d.replies || [], c.replies || [], (depth || 0) + 1);
+    }
+    return out;
+  }
   function mergeRemote(remote) {
     data.posts = data.posts || [];
     if (!remote) return;
@@ -686,7 +703,19 @@
         var lp = map[rp.id];
         if (!lp) { data.posts.push(rp); map[rp.id] = rp; return; }
         if ((rp.upd || rp.t || 0) >= (lp.upd || lp.t || 0)) {
+          var kept = mergeCmts(lp.comments || [], []);
           Object.keys(rp).forEach(function (k) { lp[k] = rp[k]; });
+          lp.comments = mergeCmts(kept, lp.comments || []);
+        } else {
+          /* the local copy is newer, but an owner push that omits a comment
+             deletes it server-side: take the row's reactions and threads in */
+          lp.comments = mergeCmts(lp.comments || [], rp.comments || []);
+          ['likedBy', 'savedBy', 'reportedBy'].forEach(function (k3) {
+            var s3 = (lp[k3] || []).slice();
+            (rp[k3] || []).forEach(function (u3) { if (s3.indexOf(u3) < 0) s3.push(u3); });
+            lp[k3] = s3;
+          });
+          lp.likes = Math.max(lp.likes || 0, rp.likes || 0);
         }
       });
       var dead = (data.meta && data.meta.removed) || {};
@@ -724,11 +753,8 @@
     (data.meta.announcements || []).concat(rm.announcements || []).forEach(function (x) {
       if (!x || !x.id || seen[x.id]) return;
       seen[x.id] = 1;
-      var deadA = data.meta.removedAnn && data.meta.removedAnn[x.id];
-      if (deadA) {
-        if ((x.at || x.t || 0) > deadA) delete data.meta.removedAnn[x.id];
-        else return;
-      }
+      /* a removal tombstone is final (a future display date must not revive it) */
+      if (data.meta.removedAnn && data.meta.removedAnn[x.id]) return;
       A.push(x);
     });
     A.sort(function (a2, b2) { return (a2.at || a2.t || 0) - (b2.at || b2.t || 0); });
