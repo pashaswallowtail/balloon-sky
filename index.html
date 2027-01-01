@@ -7515,6 +7515,10 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
          plain "newer wins" compare left every reaction stranded on the phone that
          made it. Fold those four in unconditionally. */
       changed = mergeReactions(lp, rp) || changed;
+      /* the row is the authority on who owns a balloon. A local copy that drifted
+         to another author (an old orphan-adoption) would be filtered out of every
+         push, so its hearts and comments could never travel — snap it back. */
+      if (rp.uid && lp.uid !== rp.uid) { lp.uid = rp.uid; changed = true; }
     });
     var before = db.posts.length;
     db.posts = db.posts.filter(function (p) {
@@ -7581,10 +7585,18 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     if (lastRemoteRow && lastRemoteRow.posts) {
       lastRemoteRow.posts.forEach(function (q) { if (q && q.id) rowAuthor[q.id] = q.uid || ''; });
     }
-    if (Object.keys(rowAuthor).length && !isOwner) {
+    if (!isOwner) {
+      var mineIds = {};
+      (myUids()).forEach(function (u) { mineIds[u] = 1; });
+      if (auth && auth.uid) mineIds[auth.uid] = 1;
       out.posts = (out.posts || []).filter(function (p) {
         if (!p || !p.id) return false;
-        if (!(p.id in rowAuthor)) return true;
+        if (!(p.id in rowAuthor)) {
+          /* the row does not carry it: sending somebody else's balloon back would be
+             read as "posting for another person" and the guard rejects the whole
+             payload — that is how one phone stayed stuck for ever */
+          return !!mineIds[p.uid || ''];
+        }
         return (p.uid || '') === (rowAuthor[p.id] || '');
       });
     }
@@ -7692,7 +7704,14 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
 
   function cloudPush(force) {
     if (!cloud.on) return;
-    if (!force && Date.now() - lastPushAt < 350) return;   /* no hammering the row */
+    /* no hammering the row — but a throttled push must come back, otherwise a like
+       tapped right after another write was dropped on the floor and the heart only
+       ever existed on this phone */
+    if (!force && Date.now() - lastPushAt < 350) {
+      clearTimeout(pushSoon._t);
+      pushSoon._t = setTimeout(function () { if (cloudDirty) cloudPush(true); }, 380);
+      return;
+    }
     /* no session yet: writing opens one on purpose (a post, a like, a report);
        a plain visit must never create an account just to echo the row back */
     if (!auth || (!auth.token && !auth.refresh)) {
@@ -7710,7 +7729,13 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     }
     /* and never write before the first read landed: a device whose local store
        is still empty would otherwise push an empty sky over everybody's data */
-    if (!pulledOnce) { return; }
+    if (!pulledOnce) {
+      /* nothing to merge against yet: keep the edit and try again once the row lands */
+      clearTimeout(pushSoon._t);
+      pushSoon._t = setTimeout(function () { if (cloudDirty) cloudPush(true); }, 800);
+      cloudPull();
+      return;
+    }
     if (!db.posts || !db.posts.length) {
       var remoteHas = lastRemotePosts > 0;
       if (remoteHas) { setCloudState('Waiting for the sky…'); return; }
@@ -7864,8 +7889,12 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
           (db.meta && db.meta.removed) || {};
           var rm2 = (db.meta && db.meta.removed) || {};
           var missing = 0;
+          var mineNow = {};
+          (myUids()).forEach(function (u) { mineNow[u] = 1; });
+          if (auth && auth.uid) mineNow[auth.uid] = 1;
           (db.posts || []).forEach(function (p) {
-            if (p && p.id && !remoteIds[p.id] && !rm2[p.id]) missing++;
+            if (!p || !p.id || remoteIds[p.id] || rm2[p.id]) return;
+            if (isOwner || mineNow[p.uid || '']) missing++;
           });
           if (cloudDirty) cloudPush();
           else if (missing) {
