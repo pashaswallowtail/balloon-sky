@@ -530,6 +530,7 @@
 
   /* ---------- post card ---------- */
   .post-head{display:flex;align-items:center;gap:12px;padding:6px 20px 12px;flex:none}
+  .filehide{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);pointer-events:none}
   .avatar{border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:700;
     box-shadow:0 4px 14px rgba(8,34,64,.22),inset 0 -8px 16px rgba(0,0,0,.16),inset 0 1px 0 rgba(255,255,255,.45)}
   .post-head .who{flex:1;min-width:0}
@@ -1347,10 +1348,10 @@ window.addEventListener('error', function (ev) {
         <div class="set-row">
           <div class="big" id="setAv"></div>
           <div>
-            <button class="set-btn" id="avatarPick">Upload a photo</button>
+            <label class="set-btn" id="avatarPick" for="avatarFile">Upload a photo</label>
             <button class="set-btn ghost" id="avatarClear">Remove</button>
             <div class="set-note">Square images look best. Stored with your account.</div>
-            <input type="file" id="avatarFile" accept="image/*" hidden>
+            <input type="file" id="avatarFile" accept="image/*" class="filehide">
           </div>
         </div>
       </div>
@@ -2004,7 +2005,12 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
             rpc('bs_register', { p_name: name }).then(function (r2) {
               if (r2 && r2.ok && r2.body && r2.body.ok && r2.body.profile) {
                 db.users[auth.uid] = r2.body.profile;
-                syncMe(); writeStore(); cloudPush();
+                syncMe();
+          try {
+            var meNow = me && db.users && db.users[me.id];
+            var rowMe = row.data.users && me.id && row.data.users[me.id];
+            if (meNow && meNow.avatar && rowMe && (rowMe.avatar || '') !== meNow.avatar) avatarSync();
+          } catch (eA) {} writeStore(); cloudPush();
               }
             }).catch(function () {});
           }, 2500);
@@ -2319,35 +2325,142 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     openProfile(me.id);
   });
   $('mSettings').addEventListener('click', function () { if (!requireLogin('open settings')) return; openSettings(); });
-  $('avatarPick').addEventListener('click', function () { if (!requireLogin('change your avatar')) return; $('avatarFile').click(); });
+  /* the label opens the file dialog natively, so nothing has to call .click()
+     (a hidden input's dialog is refused inside most in-app webviews) */
+  $('avatarPick').addEventListener('click', function (e) {
+    if (!me && !(auth && auth.uid)) {
+      e.preventDefault();
+      toast('Release a balloon first — then you can add a photo');
+      return;
+    }
+    if (!me) toast('This photo stays on this device until you sign up');
+  });
+  /* a visitor has no shared profile yet: the photo is kept on this device under a
+     guest profile, which is never pushed to the row (the cloud stays free of
+     "Anonymous" accounts). Signing up turns it into a real profile photo. */
+  function avatarOwner() {
+    if (me) return me.id;
+    var uid = auth && auth.uid;
+    if (!uid) return null;
+    db.users[uid] = db.users[uid] || { id: uid, name: 'Anonymous', color: '#8aa6bd', sky: 'day',
+      avatar: null, guest: true, created: Date.now(), upd: Date.now() };
+    db.users[uid].guest = true;
+    me = db.users[uid];
+    try { localStorage.setItem(SESSION_KEY, uid); } catch (e) {}
+    return uid;
+  }
+  /* The photo travels on its own read-modify-write and touches none of the write
+     queue: the generic push drops profiles it cannot verify as "mine", and a
+     stalled token refresh used to freeze the queue entirely, which is why the
+     avatar changed on the phone and stayed empty in the row for ever. */
+  var avatarTries = 0;
+  function avatarSync() {
+    if (!cloud.on || !cloud.url) return;
+    var uid = (me && me.id) || (auth && auth.uid);
+    if (!uid) return;
+    if (!auth || !auth.token) { if (avatarTries < 5) { avatarTries++; setTimeout(avatarSync, 1800); } return; }
+    var av = (((db.users || {})[uid] || {}).avatar) || null;
+    var base = String(cloud.url).replace(/\/+$/, '');
+    fetch(base + '/rest/v1/bs_state?id=eq.main&select=rev,data', { headers: { apikey: cloud.key }, cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (rows) {
+        var row = rows && rows[0];
+        if (!row || !row.data || !row.data.users || !row.data.users[uid]) {
+          setCloudState('Photo saved on this device');
+          return null;
+        }
+        if ((row.data.users[uid].avatar || '') === (av || '')) { avatarTries = 0; return null; }
+        var data = row.data;
+        data.users[uid].avatar = av;
+        data.users[uid].upd = Date.now();
+        return fetch(base + '/rest/v1/rpc/bs_apply', {
+          method: 'POST',
+          headers: { apikey: cloud.key, Authorization: 'Bearer ' + auth.token, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ p_row: 'main', p_data: data, p_rev: null })
+        }).then(function (r) { return r.json(); }).then(function (j) {
+          if (j && j.ok) {
+            avatarTries = 0;
+            cloud.rev = j.rev || cloud.rev;
+            setCloudState('Photo synced');
+          } else if (avatarTries < 5) {
+            avatarTries++;
+            setTimeout(avatarSync, 2000);
+          } else {
+            setCloudState('Photo could not be saved');
+          }
+        });
+      })
+      .catch(function () {
+        if (avatarTries < 5) { avatarTries++; setTimeout(avatarSync, 2200); }
+      });
+  }
+  function applyAvatar(dataUrl) {
+    var uid = avatarOwner();
+    if (!uid || !db.users[uid]) { toast('Could not save that photo'); return; }
+    db.users[uid].avatar = dataUrl;
+    db.users[uid].upd = Date.now();
+    saveMe();
+    paintSettings();
+    toast(me && me.guest ? 'Photo saved on this device' : 'Photo updated');
+    chime(880, 0.4, 0.07);
+    avatarTries = 0;
+    try { avatarSync(); } catch (e) {}
+    setTimeout(function () { try { avatarSync(); } catch (e) {} }, 1200);
+  }
   $('avatarFile').addEventListener('change', function (e) {
     var f = e.target.files && e.target.files[0];
-    if (!f || !me) return;
+    e.target.value = '';
+    if (!f) return;
     var url = URL.createObjectURL(f);
     var img = new Image();
     img.onload = function () {
-      var S = 192, c = document.createElement('canvas');
-      c.width = c.height = S;
-      var ctx = c.getContext('2d');
-      var r = Math.min(img.width, img.height);
-      ctx.drawImage(img, (img.width - r) / 2, (img.height - r) / 2, r, r, 0, 0, S, S);
-      db.users[me.id].avatar = c.toDataURL('image/jpeg', 0.82);
-      saveMe();
-      paintSettings();
-      toast('Photo updated');
-      chime(880, 0.4, 0.07);
+      var S = 192, out = '';
+      try {
+        var c = document.createElement('canvas');
+        c.width = c.height = S;
+        var ctx = c.getContext('2d');
+        var r = Math.min(img.width, img.height);
+        ctx.drawImage(img, (img.width - r) / 2, (img.height - r) / 2, r, r, 0, 0, S, S);
+        out = c.toDataURL('image/jpeg', 0.82);
+      } catch (err) { out = ''; }
       URL.revokeObjectURL(url);
+      if (out && out.length < 850000) { applyAvatar(out); return; }
+      /* canvas refused or the result is too heavy for the row: fall back to a
+         plain read of the file, and shrink harder if that is still large */
+      var fr = new FileReader();
+      fr.onload = function () {
+        var raw = String(fr.result || '');
+        if (!/^data:image\//.test(raw)) { toast('Could not read that image'); return; }
+        if (raw.length < 850000) { applyAvatar(raw); return; }
+        var i2 = new Image();
+        i2.onload = function () {
+          try {
+            var c2 = document.createElement('canvas');
+            c2.width = c2.height = 128;
+            var x2 = c2.getContext('2d');
+            var r2 = Math.min(i2.width, i2.height);
+            x2.drawImage(i2, (i2.width - r2) / 2, (i2.height - r2) / 2, r2, r2, 0, 0, 128, 128);
+            applyAvatar(c2.toDataURL('image/jpeg', 0.7));
+          } catch (e3) { toast('That photo is too large — try a smaller one'); }
+        };
+        i2.onerror = function () { toast('That photo is too large — try a smaller one'); };
+        i2.src = raw;
+      };
+      fr.onerror = function () { toast('Could not read that image'); };
+      fr.readAsDataURL(f);
     };
     img.onerror = function () { toast('Could not read that image'); URL.revokeObjectURL(url); };
     img.src = url;
-    e.target.value = '';
   });
   $('avatarClear').addEventListener('click', function () {
-    if (!me) return;
+    if (!me && auth && auth.uid && db.users[auth.uid]) me = db.users[auth.uid];
+    if (!me) { toast('No photo to remove'); return; }
     db.users[me.id].avatar = null;
     saveMe();
     paintSettings();
     toast('Photo removed');
+    avatarTries = 0;
+    try { avatarSync(); } catch (e) {}
   });
   $('saveName').addEventListener('click', function () {
     if (!me) return;
@@ -7370,13 +7483,24 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   function cloudBase() { return cloud.url.replace(/\/+$/, '') + '/rest/v1/bs_state'; }
   /* the one write path: server verifies my rights, then stores the merged row */
   async function rpc(name, args) {
-    if (!(await authEnsure())) return { ok: false, status: 0, body: { message: 'AUTH_REQUIRED' } };
+    /* never hang a write on a token refresh: if this device already holds a
+       session, send it. A 401 below triggers the refresh path. A refresh request
+       that stalls used to freeze every single write (avatars, comments, hearts)
+       with no error at all — the request simply never left the phone. */
+    if (!auth.token && !auth.refresh && !(await authEnsure())) {
+      return { ok: false, status: 0, body: { message: 'AUTH_REQUIRED' } };
+    }
     var r = await fetch(cloud.url.replace(/\/+$/, '') + '/rest/v1/rpc/' + name, {
       method: 'POST', headers: cloudHead(), body: JSON.stringify(args || {})
     });
     var j = null;
     try { j = await r.json(); } catch (e) {}
-    if (r.status === 401) authForget();
+    if (r.status === 401) {
+      authForget();
+      /* one silent retry with a fresh session, so a stale token costs a single
+         round trip instead of a dead screen */
+      if (await authEnsure()) return rpc(name, args);
+    }
     return { ok: r.ok, status: r.status, body: j || {} };
   }
   function rpcWhy(res) {
@@ -7800,7 +7924,15 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       } catch (e0) { return null; }
     }
 
-    if (pushBusy) { cloudDirty = true; return; }
+    /* a write that arrives while another push is still in flight used to be
+       parked here with nothing to wake it up: the change stayed local for ever.
+       Queue it instead. */
+    if (pushBusy) {
+      cloudDirty = true;
+      clearTimeout(pushSoon._t);
+      pushSoon._t = setTimeout(function () { if (cloudDirty) cloudPush(true); }, 450);
+      return;
+    }
     /* moderation writes carry the whole profile list; without a fresh read of the
        row that list would look like "delete everybody else" */
     pushBusy = true;
