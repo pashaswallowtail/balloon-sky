@@ -1696,7 +1696,10 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   function livePosts() {
     return (state.posts || []).filter(function (p) { return !postHidden(p) && skyFilterOk(p); });
   }
+  var writeSeq = 0;      /* every local change bumps this: a push that lands while
+                            the store is still moving must not mark itself clean */
   function writeStore(quiet) {
+    writeSeq++;
     db.presence[clientId] = { t: Date.now() };
     if (typeof me !== 'undefined' && me && db.users && db.users[me.id]) db.users[me.id].upd = Date.now();
     db.meta = db.meta || {};
@@ -1708,6 +1711,9 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     /* push right away instead of waiting for the polling tick */
     clearTimeout(pushSoon._t);
     pushSoon._t = setTimeout(function () { try { if (cloudDirty) cloudPush(); } catch (e) {} }, 180);
+    /* one more attempt, forced and a little later: a comment or a heart tapped
+       during a token refresh used to be dropped by the throttle for ever */
+    setTimeout(function () { try { if (cloudDirty) cloudPush(true); } catch (e) {} }, 900);
   }
   var pushSoon = {};
   function postSig() {
@@ -7821,6 +7827,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
           cloudPull();
           return;
         }
+        var seq0 = writeSeq;
         var res = await rpc('bs_apply', { p_row: 'main', p_data: payload, p_rev: cloud.rev || null });
         var body = res.body || {};
         if (res.ok && body.ok) {
@@ -7831,6 +7838,12 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
                                       or the next tick shows "Syncing…" for ever */
           lastPushAt = Date.now();
           cloud.rev = body.rev || cloud.rev;
+          if (writeSeq !== seq0) {
+            /* something was written while this POST was in flight (a comment, a
+               heart): keep it pending and publish it right after */
+            cloudDirty = true;
+            setTimeout(function () { if (cloudDirty) cloudPush(true); }, 240);
+          }
           setCloudState('Synced · ' + new Date().toLocaleTimeString());
           /* the revision we just wrote equals the remote one, so the cheap poll
              will not re-read the row — refresh the numbers here instead of

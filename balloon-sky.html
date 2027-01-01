@@ -1696,7 +1696,10 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   function livePosts() {
     return (state.posts || []).filter(function (p) { return !postHidden(p) && skyFilterOk(p); });
   }
+  var writeSeq = 0;      /* every local change bumps this: a push that lands while
+                            the store is still moving must not mark itself clean */
   function writeStore(quiet) {
+    writeSeq++;
     db.presence[clientId] = { t: Date.now() };
     if (typeof me !== 'undefined' && me && db.users && db.users[me.id]) db.users[me.id].upd = Date.now();
     db.meta = db.meta || {};
@@ -1708,6 +1711,9 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     /* push right away instead of waiting for the polling tick */
     clearTimeout(pushSoon._t);
     pushSoon._t = setTimeout(function () { try { if (cloudDirty) cloudPush(); } catch (e) {} }, 180);
+    /* one more attempt, forced and a little later: a comment or a heart tapped
+       during a token refresh used to be dropped by the throttle for ever */
+    setTimeout(function () { try { if (cloudDirty) cloudPush(true); } catch (e) {} }, 900);
   }
   var pushSoon = {};
   function postSig() {
@@ -7230,15 +7236,36 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     if (!auth.token && !auth.refresh && !auth.ready) authLoad();
     if (auth.token && auth.exp > Date.now() + 30000) return true;
     if (await authRefresh()) return true;
-    var a = await authCall('/signup', { data: { device: deviceFingerprint(), app: 'balloon-sky' } });   /* anonymous session: can read + post, tagged with the HANDSET (not this webview) so one device keeps exactly one anonymous */
-    if (!a.ok && (a.status === 401 || a.status === 403) && auth.token) {
-      /* a burned token in storage made the signup itself unauthorised */
-      authForget();
-      a = await authCall('/signup', { data: { device: deviceFingerprint(), app: 'balloon-sky' } });
+    /* one handset = one anonymous person, derived from the handset itself instead of
+       from storage. A private window (or a cleared browser) used to sign up a brand
+       new account on every visit, and the balloons written from the old one stopped
+       being "mine" the moment it was thrown away. The same phone now derives the same
+       login, so it comes back as the very same person */
+    var cred = anonCreds();
+    var a = await authCall('/token?grant_type=password', { email: cred.email, password: cred.password });
+    if (!a.ok) {
+      a = await authCall('/signup', { email: cred.email, password: cred.password, data: { device: deviceFingerprint(), app: 'balloon-sky' } });
+      if (!a.ok && (a.status === 401 || a.status === 403) && auth.token) {
+        /* a burned token in storage made the request itself unauthorised */
+        authForget();
+        a = await authCall('/signup', { email: cred.email, password: cred.password, data: { device: deviceFingerprint(), app: 'balloon-sky' } });
+      }
+      if (!a.ok && a.status === 422) {
+        /* the account already exists but the password check was refused earlier:
+           try the login once more after dropping a stale token */
+        authForget();
+        a = await authCall('/token?grant_type=password', { email: cred.email, password: cred.password });
+      }
     }
     var ok = a.ok && authAdopt(a.body);
-    if (ok) { noteUid(auth.uid); claimDevice(); }          /* fold this device's earlier anonymous accounts away */
+    if (ok) noteUid(auth.uid);
     return ok;
+  }
+  /* the device's own credentials: stable for as long as the handset is the same,
+     never stored, so no amount of incognito or cache clearing loses the identity */
+  function anonCreds() {
+    var fp = deviceFingerprint();
+    return { email: 'a-' + fp + '@balloon.sky', password: 'bs-' + fp + '-' + fp.length + '-sky' };
   }
   var claimedDevice = false;
   function claimDevice() {
@@ -7406,11 +7433,10 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     (db.meta.announcements || []).concat(rm.announcements || []).forEach(function (a2) {
       if (!a2 || !a2.id || seen[a2.id]) return;
       seen[a2.id] = 1;
-      var deadA = db.meta.removedAnn && db.meta.removedAnn[a2.id];
-      if (deadA) {
-        if ((a2.at || a2.t || 0) > deadA) { delete db.meta.removedAnn[a2.id]; changed = true; }
-        else return;
-      }
+      /* a removal tombstone is final: an announcement's display date can sit in
+         the future, and comparing against it used to resurrect every deleted one
+         on the next refresh */
+      if (db.meta.removedAnn && db.meta.removedAnn[a2.id]) return;
       merged.push(a2);
     });
     merged.sort(function (a2, b2) { return (a2.at || a2.t || 0) - (b2.at || b2.t || 0); });
@@ -7515,6 +7541,10 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
          plain "newer wins" compare left every reaction stranded on the phone that
          made it. Fold those four in unconditionally. */
       changed = mergeReactions(lp, rp) || changed;
+      /* the row is the authority on who owns a balloon. A local copy that drifted
+         to another author (an old orphan-adoption) would be filtered out of every
+         push, so its hearts and comments could never travel — snap it back. */
+      if (rp.uid && lp.uid !== rp.uid) { lp.uid = rp.uid; changed = true; }
     });
     var before = db.posts.length;
     db.posts = db.posts.filter(function (p) {
@@ -7581,10 +7611,37 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     if (lastRemoteRow && lastRemoteRow.posts) {
       lastRemoteRow.posts.forEach(function (q) { if (q && q.id) rowAuthor[q.id] = q.uid || ''; });
     }
-    if (Object.keys(rowAuthor).length && !isOwner) {
+    /* an owner's push can delete anything the payload omits, comments included, so
+       the row's reactions and comment threads are folded in for every author — the
+       console must never be able to empty a thread just by saving */
+    (function () {
+      var rowPost = {};
+      (lastRemoteRow.posts || []).forEach(function (q) { if (q && q.id) rowPost[q.id] = q; });
+      out.posts = (out.posts || []).map(function (p) {
+        var q = p && p.id && rowPost[p.id];
+        if (!q) return p;
+        var c = {};
+        for (var kk in p) c[kk] = p[kk];
+        ['likedBy', 'savedBy', 'reportedBy'].forEach(function (k2) {
+          c[k2] = mergeReactionList(c[k2] || [], q[k2] || []);
+        });
+        c.likes = Math.max(c.likes || 0, q.likes || 0);
+        c.comments = mergeCommentList(c.comments || [], q.comments || [], 0);
+        return c;
+      });
+    })();
+    if (!isOwner) {
+      var mineIds = {};
+      (myUids()).forEach(function (u) { mineIds[u] = 1; });
+      if (auth && auth.uid) mineIds[auth.uid] = 1;
       out.posts = (out.posts || []).filter(function (p) {
         if (!p || !p.id) return false;
-        if (!(p.id in rowAuthor)) return true;
+        if (!(p.id in rowAuthor)) {
+          /* the row does not carry it: sending somebody else's balloon back would be
+             read as "posting for another person" and the guard rejects the whole
+             payload — that is how one phone stayed stuck for ever */
+          return !!mineIds[p.uid || ''];
+        }
         return (p.uid || '') === (rowAuthor[p.id] || '');
       });
     }
@@ -7692,7 +7749,14 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
 
   function cloudPush(force) {
     if (!cloud.on) return;
-    if (!force && Date.now() - lastPushAt < 350) return;   /* no hammering the row */
+    /* no hammering the row — but a throttled push must come back, otherwise a like
+       tapped right after another write was dropped on the floor and the heart only
+       ever existed on this phone */
+    if (!force && Date.now() - lastPushAt < 350) {
+      clearTimeout(pushSoon._t);
+      pushSoon._t = setTimeout(function () { if (cloudDirty) cloudPush(true); }, 380);
+      return;
+    }
     /* no session yet: writing opens one on purpose (a post, a like, a report);
        a plain visit must never create an account just to echo the row back */
     if (!auth || (!auth.token && !auth.refresh)) {
@@ -7710,7 +7774,13 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     }
     /* and never write before the first read landed: a device whose local store
        is still empty would otherwise push an empty sky over everybody's data */
-    if (!pulledOnce) { return; }
+    if (!pulledOnce) {
+      /* nothing to merge against yet: keep the edit and try again once the row lands */
+      clearTimeout(pushSoon._t);
+      pushSoon._t = setTimeout(function () { if (cloudDirty) cloudPush(true); }, 800);
+      cloudPull();
+      return;
+    }
     if (!db.posts || !db.posts.length) {
       var remoteHas = lastRemotePosts > 0;
       if (remoteHas) { setCloudState('Waiting for the sky…'); return; }
@@ -7757,6 +7827,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
           cloudPull();
           return;
         }
+        var seq0 = writeSeq;
         var res = await rpc('bs_apply', { p_row: 'main', p_data: payload, p_rev: cloud.rev || null });
         var body = res.body || {};
         if (res.ok && body.ok) {
@@ -7767,6 +7838,12 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
                                       or the next tick shows "Syncing…" for ever */
           lastPushAt = Date.now();
           cloud.rev = body.rev || cloud.rev;
+          if (writeSeq !== seq0) {
+            /* something was written while this POST was in flight (a comment, a
+               heart): keep it pending and publish it right after */
+            cloudDirty = true;
+            setTimeout(function () { if (cloudDirty) cloudPush(true); }, 240);
+          }
           setCloudState('Synced · ' + new Date().toLocaleTimeString());
           /* the revision we just wrote equals the remote one, so the cheap poll
              will not re-read the row — refresh the numbers here instead of
@@ -7864,8 +7941,12 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
           (db.meta && db.meta.removed) || {};
           var rm2 = (db.meta && db.meta.removed) || {};
           var missing = 0;
+          var mineNow = {};
+          (myUids()).forEach(function (u) { mineNow[u] = 1; });
+          if (auth && auth.uid) mineNow[auth.uid] = 1;
           (db.posts || []).forEach(function (p) {
-            if (p && p.id && !remoteIds[p.id] && !rm2[p.id]) missing++;
+            if (!p || !p.id || remoteIds[p.id] || rm2[p.id]) return;
+            if (isOwner || mineNow[p.uid || '']) missing++;
           });
           if (cloudDirty) cloudPush();
           else if (missing) {
@@ -8412,6 +8493,13 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   (function seedAnnouncements() {
     db.meta = db.meta || {};
     if (db.meta.announcements) return;
+    /* once only, and never after a removal: seeding on every device that still had
+       no announcements list pushed the two demo notices back into the row, so a
+       cleared announcement came back on the next refresh */
+    var seedKey = 'balloonsky.ann.seeded.v1';
+    try { if (localStorage.getItem(seedKey)) return; } catch (e) {}
+    if (db.meta.removedAnn && Object.keys(db.meta.removedAnn).length) return;
+    try { localStorage.setItem(seedKey, '1'); } catch (e) {}
     db.meta.announcements = [
       { id: 'A1', t: Date.now() - 86400000 * 2, title: 'Welcome to Balloon Sky',
         body: 'Anyone can release a balloon, even anonymously. Be kind: reports are reviewed within 24h.' },
@@ -8433,16 +8521,21 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
         F.push({ ic: '🎈', t: p.t, pid: p.id,
           txt: '<b>' + esc(p.name || 'Anonymous') + '</b> released a balloon: ' + esc((p.text || 'a quiet balloon').slice(0, 52)) });
       }
-      if (!mine) return;
-      /* every level of the thread rings the bell, not just the first reply */
+      /* every level of a thread rings the bell — and a reply to YOUR comment under
+         somebody else's balloon counts exactly like one on your own, which is why
+         the walk now runs for every balloon instead of stopping at "not mine" */
       (function walk(list, parent) {
         (list || []).forEach(function (c) {
           if (!c) return;
-          if (c.uid !== selfId) {
-            P.push({ ic: '💬', t: c.t || p.t, pid: p.id,
+          var toMe = !!(parent && selfId && parent.uid === selfId);
+          var cMine = !!(selfId && c.uid === selfId);
+          if (c.uid !== selfId && (mine || toMe)) {
+            P.push({ ic: '💬', t: c.t || (parent && parent.t) || p.t, pid: p.id,
               txt: '<b>' + esc(c.name || 'Someone') + '</b> replied' +
-                   (parent && parent.uid === selfId ? ' to your comment: ' : ': ') +
+                   (toMe ? ' to your comment: ' : ': ') +
                    esc((c.text || '').slice(0, 56)) });
+          }
+          if (cMine) {
             (c.likedBy || []).forEach(function (uid) {
               if (uid === selfId) return;
               var cu = userById(uid);
@@ -8453,6 +8546,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
           walk(c.replies, c);
         });
       })(p.comments, null);
+      if (!mine) return;
       (p.likedBy || []).forEach(function (uid) {
         if (uid === selfId) return;
         var u = userById(uid);
