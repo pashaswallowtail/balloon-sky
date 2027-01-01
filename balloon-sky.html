@@ -2543,7 +2543,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     var base = String(cloud.url || '').replace(/\/+$/, '');
     if (!base) return;                       /* config not ready yet — do not burn the throttle */
     var nowB = Date.now();
-    if (nowB - lastCloudBeat < 6000) return;
+    if (nowB - lastCloudBeat < 2000) return;
     lastCloudBeat = nowB;
     function sendBeat(tok) {
       return fetch(base + '/rest/v1/rpc/bs_beat', {
@@ -7440,6 +7440,49 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
 
   /* moderation state now travels inside the same row: the server refuses any
      change to it from a non-admin, so the separate 'mod' row is retired. */
+  function mergeReactionList(a, b) {
+    var out = [], seen = {}, i;
+    for (i = 0; i < (a || []).length; i++) { var x = a[i]; if (x && !seen[x]) { seen[x] = 1; out.push(x); } }
+    for (i = 0; i < (b || []).length; i++) { var y = b[i]; if (y && !seen[y]) { seen[y] = 1; out.push(y); } }
+    return out;
+  }
+  function mergeCommentList(a, b, depth) {
+    var out = [], seen = {}, i, c, d;
+    for (i = 0; i < (a || []).length; i++) {
+      c = a[i];
+      if (!c || !c.id) continue;
+      seen[c.id] = c; out.push(c);
+    }
+    for (i = 0; i < (b || []).length; i++) {
+      c = b[i];
+      if (!c || !c.id) continue;
+      d = seen[c.id];
+      if (!d) { seen[c.id] = c; out.push(c); continue; }
+      if ((c.t || 0) > (d.t || 0)) {
+        Object.keys(c).forEach(function (k) { if (k !== 'replies') d[k] = c[k]; });
+      }
+      if ((depth || 0) < 2 && ((c.replies || []).length || (d.replies || []).length)) {
+        d.replies = mergeCommentList(d.replies, c.replies, (depth || 0) + 1);
+      }
+    }
+    return out;
+  }
+  function mergeReactions(lp, rp) {
+    var changed = false;
+    ['likedBy', 'savedBy', 'reportedBy'].forEach(function (k) {
+      var a = lp[k] || [], b = rp[k] || [];
+      if (!b.length) return;
+      var merged = mergeReactionList(a, b);
+      if (merged.length !== a.length) { lp[k] = merged; changed = true; }
+    });
+    if ((rp.likes || 0) > (lp.likes || 0)) { lp.likes = rp.likes; changed = true; }
+    if ((rp.comments || []).length) {
+      var cm = mergeCommentList(lp.comments, rp.comments, 0);
+      if (JSON.stringify(cm) !== JSON.stringify(lp.comments || [])) { lp.comments = cm; changed = true; }
+    }
+    return changed;
+  }
+
   function mergeDb(remote) {
     var changed = false;
     var ru = (remote && remote.users) || {};
@@ -7467,6 +7510,11 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
         Object.keys(rp).forEach(function (k) { lp[k] = rp[k]; });
         changed = true;
       }
+      /* hearts, saves, reports and comments are merged on the server as sets, but
+         the balloon's own stamp (t/upd) does not move when somebody reacts — so a
+         plain "newer wins" compare left every reaction stranded on the phone that
+         made it. Fold those four in unconditionally. */
+      changed = mergeReactions(lp, rp) || changed;
     });
     var before = db.posts.length;
     db.posts = db.posts.filter(function (p) {
@@ -7476,21 +7524,10 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       return false;
     });
     if (db.posts.length !== before) changed = true;
-    /* the wipe stamp means the sky was reset: anything born before it is old junk a
-       stale device is still holding, and pushing that back would jam every sync */
-    var wiped = (remote && remote.meta && remote.meta.wiped) || 0;
-    if (wiped) {
-      var myUid = (typeof auth !== 'undefined' && auth && auth.uid) || (typeof me !== 'undefined' && me && me.id) || '';
-      var kept = db.posts.filter(function (p) {
-        return (p.t || 0) >= wiped || (myUid && p.uid === myUid);
-      });
-      if (kept.length !== db.posts.length) { db.posts = kept; changed = true; }
-      Object.keys(db.users).forEach(function (uid) {
-        var u = db.users[uid];
-        if (!u || (myUid && uid === myUid)) return;
-        if ((u.created || 0) < wiped && !ru[uid]) { delete db.users[uid]; changed = true; }
-      });
-    }
+    /* A 'wiped' stamp used to delete every balloon born before it. That wiped a
+       real sky once and is the reason balloons vanished overnight, so it is now
+       ignored on purpose: deletions travel as per-id tombstones (meta.removed),
+       which can never swallow a balloon nobody asked to delete. */
     db.meta = db.meta || {};
     db.meta.removed = removed;
     db.seq = db.seq || { p: 0, u: 0 };
