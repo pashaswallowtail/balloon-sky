@@ -7812,7 +7812,11 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       for (rounds = 0; rounds < 4; rounds++) {
         noteUid(auth && auth.uid);
         adoptOrphans(rounds > 0);       /* a retry may run under a brand-new session */
-        if (isOwner && needFreshRow) {
+        /* an owner push is an ADMIN write: the server treats a comment the payload
+           omits as deleted, so it must always be built on a row read taken now —
+           otherwise one stale snapshot (a like tapped a second earlier) silently
+           erases a comment somebody else just wrote */
+        if (isOwner || needFreshRow) {
           var fr = await rowFresh();
           if (!fr) { pushBusy = false; setCloudState('Waiting for the sky…'); return; }
           lastRemoteRow = fr;
