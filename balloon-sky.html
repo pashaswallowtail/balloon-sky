@@ -544,6 +544,10 @@
   .pp-btn{flex:1;padding:10px 12px;border-radius:13px;border:1px solid rgba(23,58,88,.22);
     background:rgba(255,255,255,.9);color:#173a58;font:700 12.5px Quicksand,sans-serif;cursor:pointer}
   .pp-btn:active{transform:scale(.98)}
+  .pp-paste{margin-top:10px;min-height:44px;border:1px dashed rgba(23,58,88,.3);border-radius:14px;
+    padding:12px;font-size:11.5px;color:#5e7c94;background:rgba(255,255,255,.75)}
+  .pp-paste:empty:before{content:attr(data-ph);color:#93a6b6}
+  .pp-paste img{max-width:100%;border-radius:10px}
   .pp-log{margin-top:8px;font:500 10.5px ui-monospace,Menlo,monospace;color:#93a6b6;
     white-space:pre-wrap;max-height:72px;overflow:auto;line-height:1.45}
   #pickVideo{width:100%;border-radius:16px;margin-top:10px;background:#0b1a2a}
@@ -1140,8 +1144,11 @@ window.addEventListener('error', function (ev) {
     <input type="file" id="pickNative" accept="image/*">
     <div class="pp-row">
       <button class="pp-btn" id="pickCam" type="button">Take a photo</button>
+      <button class="pp-btn" id="pickClip" type="button">Paste a photo</button>
       <button class="pp-btn" id="pickShot" type="button" hidden>Shoot</button>
     </div>
+    <div class="pp-paste" id="pickPaste" contenteditable="true"
+         data-ph="Copy a photo in Photos, then long-press here → Paste"></div>
     <video id="pickVideo" playsinline muted hidden></video>
     <div class="pp-status" id="pickStatus"></div>
     <div class="pp-log" id="pickLog"></div>
@@ -2636,6 +2643,56 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       }
       pickStatus('Camera was refused (' + (err && err.name || 'error') + '). Allow camera for this page, or use the file box.', 'bad');
     }
+  });
+  /* The app's webview hands photos back for the camera but not for the system
+     picker, so the clipboard is the one gallery route left: copy the picture in
+     Photos, then paste it here. */
+  function takeFromBlob(blob) {
+    if (!blob) return;
+    var f;
+    try { f = new File([blob], 'clipboard.jpg', { type: blob.type || 'image/jpeg' }); }
+    catch (e) { f = blob; f.name = 'clipboard.jpg'; }
+    pickLog('clipboard image ' + Math.round((f.size || 0) / 1024) + ' KB');
+    takePhoto(f, '');
+  }
+  $('pickClip').addEventListener('click', async function () {
+    pickLog('clipboard read requested');
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.read) throw { name: 'Unsupported' };
+      var items = await navigator.clipboard.read();
+      for (var i = 0; i < items.length; i++) {
+        for (var j = 0; j < items[i].types.length; j++) {
+          if (String(items[i].types[j]).indexOf('image') === 0) {
+            takeFromBlob(await items[i].getType(items[i].types[j]));
+            return;
+          }
+        }
+      }
+      pickStatus('No photo in the clipboard — copy one in Photos first.', 'bad');
+    } catch (err) {
+      pickLog('clipboard: ' + (err && err.name || 'error'));
+      pickStatus('Long-press the dashed box below and choose Paste.', '');
+      try { $('pickPaste').focus(); } catch (e) {}
+    }
+  });
+  document.addEventListener('paste', function (e) {
+    var panel = $('pickPanel');
+    if (!panel || !panel.classList.contains('show')) return;
+    var dt = e.clipboardData || window.clipboardData;
+    var items = (dt && dt.items) || [];
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].type && items[i].type.indexOf('image') === 0) {
+        var f = items[i].getAsFile && items[i].getAsFile();
+        if (f) { e.preventDefault(); takeFromBlob(f); return; }
+      }
+    }
+    /* some webviews only expose the file through files[], not items[] */
+    var files = (dt && dt.files) || [];
+    if (files.length && String(files[0].type || '').indexOf('image') === 0) {
+      e.preventDefault(); takeFromBlob(files[0]); return;
+    }
+    pickLog('paste: no image found');
+    pickStatus('That paste had no photo in it — copy the picture itself, not its link.', 'bad');
   });
   $('pickShot').addEventListener('click', function () {
     var v = $('pickVideo');
@@ -4908,9 +4965,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     var p = $('pickPanel');
     if (!p) return;
     $('pickTitle').textContent = title || 'Choose a photo';
-    $('pickHint').textContent = (mode === 'avatar')
-      ? 'Tap the box below to pick a photo. It is the real file control — no script in between.'
-      : 'Tap the box below to add a photo. If nothing opens at all, reload the page in Safari or Chrome and try again.';
+    $('pickHint').textContent = 'The file box answers "No file selected" in this browser, so use one of the two buttons: shoot with the camera, or copy a photo in Photos and paste it below.';
     pickStatus('', '');
     p.classList.add('show');
     /* the class alone was not enough: the sheet styles kept their own transform on
