@@ -2364,6 +2364,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   }
 
   function saveMe() {
+    try { clearGuestFlag(); } catch (e) {}
     try { localStorage.setItem(SESSION_KEY, me.id); } catch (e) {}
     me = db.users[me.id];
     writeStore();
@@ -2388,12 +2389,26 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   /* a visitor has no shared profile yet: the photo is kept on this device under a
      guest profile, which is never pushed to the row (the cloud stays free of
      "Anonymous" accounts). Signing up turns it into a real profile photo. */
+  /* a profile that belongs to a real session can never stay flagged local-only:
+     earlier builds set the flag on the signed-in account, and those devices kept
+     rewriting their own profile as a guest, so the avatar stayed on one phone */
+  function clearGuestFlag() {
+    var uid = auth && auth.uid;
+    if (!uid) return;
+    var u = db.users && db.users[uid];
+    if (u && u.guest) { try { delete u.guest; } catch (e) { u.guest = false; } u.upd = Date.now(); }
+  }
   function avatarOwner() {
     if (me) return me.id;
-    var uid = (auth && auth.uid) || ('g-' + deviceFingerprint());
-    db.users[uid] = db.users[uid] || { id: uid, name: 'Anonymous', color: '#8aa6bd', sky: 'day',
-      avatar: null, guest: true, created: Date.now(), upd: Date.now() };
-    db.users[uid].guest = true;
+    var signed = !!(auth && auth.uid);
+    var uid = signed ? auth.uid : ('g-' + deviceFingerprint());
+    db.users[uid] = db.users[uid] || { id: uid, name: signed ? (auth.name || 'Anonymous') : 'Anonymous',
+      color: '#8aa6bd', sky: 'day', avatar: null, created: Date.now(), upd: Date.now() };
+    /* Only a device-only profile may be flagged guest. Flagging the signed-in
+       account instead made the push drop it, which is exactly why a photo set on
+       one phone never appeared on the other. */
+    if (signed) { try { delete db.users[uid].guest; } catch (e) { db.users[uid].guest = false; } }
+    else db.users[uid].guest = true;
     me = db.users[uid];
     try { localStorage.setItem(SESSION_KEY, uid); } catch (e) {}
     return uid;
@@ -8458,6 +8473,18 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
           try { localStorage.setItem(DB_KEY, JSON.stringify(db)); } catch (e2) {}
           syncMe();
           if (merged) adoptRemote();
+          /* a photo set on the other phone has to appear here as well: the merge
+             only touches data, and nothing repainted the profile card or the
+             settings sheet afterwards */
+          try {
+            var uidA = (me && me.id) || (auth && auth.uid);
+            var rowU = uidA && row.data.users && row.data.users[uidA];
+            var mineU = uidA && db.users && db.users[uidA];
+            if (rowU && mineU && (mineU.avatar || '') !== (rowU.avatar || '')) {
+              if ((rowU.upd || 0) >= (mineU.upd || 0)) { mineU.avatar = rowU.avatar || null; mineU.upd = rowU.upd || mineU.upd; }
+              paintSettings(); paintAccount();
+            }
+          } catch (eR) {}
           setCloudState('Synced · ' + new Date().toLocaleTimeString());
           paintOnline();
           /* only a real local edit is worth a write — a plain refresh must not
