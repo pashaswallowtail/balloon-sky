@@ -4910,6 +4910,17 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   }
   updateCount();
 
+  var skyHealT = 0;
+  setInterval(function () {
+    if (document.hidden || !state.posts) return;
+    var want = visiblePosts().length;
+    if (want === state.balloons.length) return;
+    var now = Date.now();
+    if (now - skyHealT < 2500) return;
+    skyHealT = now;
+    try { rebuildBalloons(); if (state.pure) pureLayout(); } catch (e) {}
+  }, 2500);
+
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (m) {
       return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[m];
@@ -6012,11 +6023,28 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   var FILTER_KEY = 'balloonsky.filter.v1';
   function paintSkyFilter() {
     var box = $('sfChips');
-    if (!box) return;
-    var b = box.querySelectorAll('.chip');
-    for (var i = 0; i < b.length; i++) {
-      b[i].classList.toggle('active', b[i].getAttribute('data-sf') === state.skyFilter);
+    if (box) {
+      var b = box.querySelectorAll('.chip');
+      for (var i = 0; i < b.length; i++) {
+        b[i].classList.toggle('active', b[i].getAttribute('data-sf') === state.skyFilter);
+      }
     }
+    /* the filter survives a reload, so a phone left on "mine" looked like a sky
+       with no balloons at all while the feed still listed them. Say it out loud. */
+    var n = document.getElementById('sfNotice');
+    if (state.skyFilter === 'all') { if (n) n.style.display = 'none'; return; }
+    if (!n) {
+      n = document.createElement('div');
+      n.id = 'sfNotice';
+      n.style.cssText = 'position:fixed;left:50%;top:calc(env(safe-area-inset-top,0px) + 74px);transform:translateX(-50%);' +
+        'z-index:45;padding:8px 14px;border-radius:999px;font:600 12px/1 -apple-system,system-ui,sans-serif;' +
+        'color:#20313f;background:rgba(255,255,255,.86);backdrop-filter:blur(12px);' +
+        'box-shadow:0 6px 20px rgba(16,40,60,.18);white-space:nowrap;cursor:pointer';
+      n.addEventListener('click', function () { setSkyFilter('all'); });
+      document.body.appendChild(n);
+    }
+    n.textContent = (state.skyFilter === 'mine' ? 'Showing only my balloons' : 'Showing only anonymous balloons') + ' · tap to show all';
+    n.style.display = '';
   }
   function setSkyFilter(f) {
     state.skyFilter = (f === 'mine' || f === 'anon') ? f : 'all';
@@ -6906,14 +6934,32 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     applySky();
   });
 
+  var skyFailed = [];        /* ids a device could not inflate, kept for the debug pill */
+  function plainPost(p) {
+    /* the last honest fallback: same balloon, minus anything whose shader or
+       texture this GPU refused — a balloon that is posted must be in the sky */
+    return { id: p.id, uid: p.uid, name: p.name, text: p.text, t: p.t, upd: p.upd,
+             color: p.color, color2: p.color, size: p.size, shape: p.shape,
+             cols: null, gradMode: 0, finish: 'latex', pattern: 'none', doodle: null,
+             photos: [], px: p.px, py: p.py, pz: p.pz, ps: p.ps };
+  }
   function rebuildBalloons() {
     state.balloons.forEach(function (b) {
       scene.remove(b.obj);
       if (b.mat && b.mat.dispose) b.mat.dispose();
     });
     state.balloons = [];
+    skyFailed = [];
     while (balloonBodies.length) balloonBodies.pop();
-    state.posts.forEach(function (p) { if (!postHidden(p)) addBalloon(p, false); });
+    state.posts.forEach(function (p) {
+      if (postHidden(p)) return;
+      /* one balloon that refuses to inflate used to abort this whole loop, so a
+         single bad post emptied the entire sky on that device */
+      try { addBalloon(p, false); return; } catch (e) {}
+      try { addBalloon(plainPost(p), false); return; } catch (e2) { skyFailed.push(p.id); }
+    });
+    window.__skyFail = skyFailed.slice();
+    window.__n = state.balloons.length;
     updateCount();
   }
 
@@ -8884,7 +8930,8 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       set.str.dispose();
     });
     ambientSets = [];
-    var target = Math.max(0, Math.min(1000, state.density) - state.balloons.length);
+    var cap = LEAN ? 420 : 1000;
+    var target = Math.max(0, Math.min(cap, state.density) - state.balloons.length);
     ambientCount = target;
     if (!target) return;
 
