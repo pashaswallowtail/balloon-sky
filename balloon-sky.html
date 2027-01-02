@@ -1112,12 +1112,12 @@ window.addEventListener('error', function (ev) {
     <div class="sheet-body">
       <textarea id="postText" maxlength="140" placeholder="What's under your sky right now?"></textarea>
       <div class="media-row">
-        <button class="add-photo" id="addPhoto">
+        <label class="add-photo" id="addPhoto" for="fileInput" role="button" tabindex="0">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3" y="4.5" width="18" height="15" rx="3.5"/><circle cx="8.5" cy="10" r="1.6"/><path d="M4 17l5-4.5 4 3.2 3-2.6 4 3.9"/>
           </svg>
           Photo
-        </button>
+        </label>
         <span class="photo-count" id="photoCount">0 / 5</span>
         <button class="add-photo" id="doodleBtn" type="button">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1498,7 +1498,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     <div class="sheet-body">
       <textarea id="editText" maxlength="140" placeholder="Say something else…" style="width:100%;height:110px;resize:none;border:1px solid rgba(255,255,255,.7);border-radius:20px;padding:14px 16px;font:500 14.5px Quicksand,sans-serif;color:#173a58;outline:none;background:rgba(255,255,255,.72)"></textarea>
       <div class="edit-photos" id="editPhotos"></div>
-      <button class="ed-addph" id="editAddPhoto" type="button">＋ Add photo</button>
+      <label class="ed-addph" id="editAddPhoto" for="editFileInput" role="button" tabindex="0">＋ Add photo</label>
       <input type="file" id="editFileInput" accept="image/*" multiple hidden>
       <div class="ed-look">
         <div class="ed-line"><span class="ed-lab">Colour</span><div class="ed-sws" id="edColors"></div></div>
@@ -2407,50 +2407,125 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     try { avatarSync(); } catch (e) {}
     setTimeout(function () { try { avatarSync(); } catch (e) {} }, 1200);
   }
+  /* ---- photo intake -------------------------------------------------------
+     Every way this can die used to die silently: iOS hands back a HEIC that the
+     <img> never finishes decoding, a 12-megapixel shot blows the canvas limit,
+     and a slow phone simply never fires onload or onerror — the button kept
+     saying "Upload a photo" forever with nothing happening. So: decode through
+     createImageBitmap when it exists, fold back to <img> otherwise, keep a hard
+     watchdog, and always end in either a stored photo or a message. */
+  function encodeSquare(src, w, h, size, q) {
+    try {
+      var c = document.createElement('canvas');
+      c.width = c.height = size;
+      var ctx = c.getContext('2d');
+      if (!ctx) return '';
+      ctx.fillStyle = '#dfeaf4';
+      ctx.fillRect(0, 0, size, size);
+      var r = Math.min(w, h);
+      ctx.drawImage(src, (w - r) / 2, (h - r) / 2, r, r, 0, 0, size, size);
+      return c.toDataURL('image/jpeg', q) || '';
+    } catch (e) { return ''; }
+  }
+  function shrinkSquare(src, w, h) {
+    var sizes = [192, 128, 96, 72], qs = [0.82, 0.72, 0.62], out = '', i, j;
+    for (i = 0; i < sizes.length; i++) {
+      for (j = 0; j < qs.length; j++) {
+        out = encodeSquare(src, w, h, sizes[i], qs[j]);
+        if (out && out.length < 90000) return out;
+      }
+    }
+    return out && out.length < 850000 ? out : '';
+  }
+  function photoFromFile(f, cb) {
+    var done = false, timer = setTimeout(function () { land('', 'timeout'); }, 12000);
+    function land(url, why) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      cb(url || '', why || '');
+    }
+    function legacy() {
+      var url = URL.createObjectURL(f), img = new Image();
+      img.onload = function () {
+        var out = shrinkSquare(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+        try { URL.revokeObjectURL(url); } catch (e) {}
+        land(out, out ? '' : 'encode');
+      };
+      img.onerror = function () {
+        try { URL.revokeObjectURL(url); } catch (e) {}
+        land('', 'decode');
+      };
+      img.src = url;
+    }
+    if (window.createImageBitmap) {
+      window.createImageBitmap(f).then(function (bmp) {
+        var out = shrinkSquare(bmp, bmp.width, bmp.height);
+        try { if (bmp.close) bmp.close(); } catch (e) {}
+        if (out) land(out, ''); else legacy();
+      }).catch(function () { legacy(); });
+    } else legacy();
+  }
+  /* the same watchdog for balloon photos: one undecodable shot used to leave
+     Promise.all hanging for ever, so the thumbnails and the counter never moved
+     and the composer looked frozen with no message at all */
+  function photoScaled(f, maxSide, cb) {
+    var done = false, timer = setTimeout(function () { land('', 'timeout'); }, 12000);
+    function land(url, why) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      cb(url || '', why || '');
+    }
+    function encode(src, w, h) {
+      try {
+        var sc = Math.min(1, maxSide / Math.max(w, h));
+        var cv = document.createElement('canvas');
+        cv.width = Math.max(1, Math.round(w * sc));
+        cv.height = Math.max(1, Math.round(h * sc));
+        var ctx = cv.getContext('2d');
+        if (!ctx) return '';
+        ctx.drawImage(src, 0, 0, cv.width, cv.height);
+        var out = cv.toDataURL('image/jpeg', 0.82);
+        return out && out.length < 700000 ? out : '';
+      } catch (e) { return ''; }
+    }
+    function legacy() {
+      var url = URL.createObjectURL(f), img = new Image();
+      img.onload = function () {
+        var out = encode(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+        try { URL.revokeObjectURL(url); } catch (e) {}
+        land(out, out ? '' : 'encode');
+      };
+      img.onerror = function () {
+        try { URL.revokeObjectURL(url); } catch (e) {}
+        land('', 'decode');
+      };
+      img.src = url;
+    }
+    if (window.createImageBitmap) {
+      window.createImageBitmap(f).then(function (bmp) {
+        var out = encode(bmp, bmp.width, bmp.height);
+        try { if (bmp.close) bmp.close(); } catch (e) {}
+        if (out) land(out, ''); else legacy();
+      }).catch(function () { legacy(); });
+    } else legacy();
+  }
+  function photoWhyText(why) {
+    if (why === 'timeout') return 'That photo took too long to open — try a smaller one';
+    if (why === 'decode') return 'That photo could not be opened — try another';
+    return 'That photo is too large — try a smaller one';
+  }
   $('avatarFile').addEventListener('change', function (e) {
     var f = e.target.files && e.target.files[0];
     e.target.value = '';
     if (!f) return;
-    var url = URL.createObjectURL(f);
-    var img = new Image();
-    img.onload = function () {
-      var S = 192, out = '';
-      try {
-        var c = document.createElement('canvas');
-        c.width = c.height = S;
-        var ctx = c.getContext('2d');
-        var r = Math.min(img.width, img.height);
-        ctx.drawImage(img, (img.width - r) / 2, (img.height - r) / 2, r, r, 0, 0, S, S);
-        out = c.toDataURL('image/jpeg', 0.82);
-      } catch (err) { out = ''; }
-      URL.revokeObjectURL(url);
-      if (out && out.length < 850000) { applyAvatar(out); return; }
-      /* canvas refused or the result is too heavy for the row: fall back to a
-         plain read of the file, and shrink harder if that is still large */
-      var fr = new FileReader();
-      fr.onload = function () {
-        var raw = String(fr.result || '');
-        if (!/^data:image\//.test(raw)) { toast('Could not read that image'); return; }
-        if (raw.length < 850000) { applyAvatar(raw); return; }
-        var i2 = new Image();
-        i2.onload = function () {
-          try {
-            var c2 = document.createElement('canvas');
-            c2.width = c2.height = 128;
-            var x2 = c2.getContext('2d');
-            var r2 = Math.min(i2.width, i2.height);
-            x2.drawImage(i2, (i2.width - r2) / 2, (i2.height - r2) / 2, r2, r2, 0, 0, 128, 128);
-            applyAvatar(c2.toDataURL('image/jpeg', 0.7));
-          } catch (e3) { toast('That photo is too large — try a smaller one'); }
-        };
-        i2.onerror = function () { toast('That photo is too large — try a smaller one'); };
-        i2.src = raw;
-      };
-      fr.onerror = function () { toast('Could not read that image'); };
-      fr.readAsDataURL(f);
-    };
-    img.onerror = function () { toast('Could not read that image'); URL.revokeObjectURL(url); };
-    img.src = url;
+    if (!/^image\//.test(f.type || '') ) { toast('That file is not an image'); return; }
+    toast('Preparing photo…');
+    photoFromFile(f, function (url, why) {
+      if (url) { applyAvatar(url); return; }
+      toast(photoWhyText(why));
+    });
   });
   $('avatarClear').addEventListener('click', function () {
     if (!me && auth && auth.uid && db.users[auth.uid]) me = db.users[auth.uid];
@@ -4659,44 +4734,36 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     updatePhotoUI();
   }
 
-  $('addPhoto').addEventListener('click', function () {
+  $('addPhoto').addEventListener('click', function (e) {
+    /* the label opens the picker by itself — a display:none input clicked from
+       script is refused by in-app webviews, which is why nothing ever opened */
     if (pendingPhotos.length >= MAX_PHOTOS) {
+      e.preventDefault();
       toast('Five photos per balloon, that is all it carries');
-      return;
     }
-    fileInput.click();
   });
 
   fileInput.addEventListener('change', function () {
     var files = Array.prototype.slice.call(fileInput.files || []);
+    fileInput.value = '';
     var room = MAX_PHOTOS - pendingPhotos.length;
+    if (!files.length) return;
     if (files.length > room) {
       toast('Only ' + MAX_PHOTOS + ' photos fit in one balloon');
       files = files.slice(0, room);
     }
-    var jobs = files.map(function (f) {
-      return new Promise(function (resolve) {
-        var reader = new FileReader();
-        reader.onload = function () {
-          var img = new Image();
-          img.onload = function () {
-            var sc = Math.min(1, 900 / Math.max(img.width, img.height));
-            var cv = document.createElement('canvas');
-            cv.width = Math.round(img.width * sc);
-            cv.height = Math.round(img.height * sc);
-            cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
-            resolve(cv.toDataURL('image/jpeg', 0.82));
-          };
-          img.src = reader.result;
-        };
-        reader.readAsDataURL(f);
+    /* each file lands on its own: a broken or oversized shot is reported and the
+       rest still attach, instead of one silent promise holding the whole composer */
+    var left = files.length;
+    files.forEach(function (f) {
+      photoScaled(f, 900, function (url, why) {
+        if (url && pendingPhotos.length < MAX_PHOTOS) pendingPhotos.push(url);
+        else if (!url) toast(photoWhyText(why));
+        left--;
+        if (left > 0) return;
+        renderThumbs();
+        if (pendingPhotos.length) chime(940, 0.35, 0.06);
       });
-    });
-    Promise.all(jobs).then(function (urls) {
-      urls.forEach(function (u) { if (u && pendingPhotos.length < MAX_PHOTOS) pendingPhotos.push(u); });
-      renderThumbs();
-      if (urls.length) chime(940, 0.35, 0.06);
-      fileInput.value = '';
     });
   });
 
@@ -5946,35 +6013,31 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   (function bindEditPhotos() {
     var btn = $('editAddPhoto'), inp = $('editFileInput');
     if (!btn || !inp) return;
-    btn.addEventListener('click', function () {
-      if (editPhotos.length >= MAX_PHOTOS) { toast('Five photos per balloon, that is all it carries'); return; }
-      inp.click();
+    btn.addEventListener('click', function (e) {
+      if (editPhotos.length >= MAX_PHOTOS) {
+        e.preventDefault();
+        toast('Five photos per balloon, that is all it carries');
+        return;
+      }
+      /* the label (for="editFileInput") opens the picker in every browser,
+         including in-app webviews that refuse a scripted click */
     });
     inp.addEventListener('change', function () {
       var files = Array.prototype.slice.call(inp.files || []);
+      inp.value = '';
       var room = MAX_PHOTOS - editPhotos.length;
-      if (files.length > room) files = files.slice(0, room);
-      var jobs = files.map(function (f) {
-        return new Promise(function (resolve) {
-          var rd = new FileReader();
-          rd.onload = function () {
-            var img = new Image();
-            img.onload = function () {
-              var sc = Math.min(1, 900 / Math.max(img.width, img.height));
-              var cv = document.createElement('canvas');
-              cv.width = Math.round(img.width * sc); cv.height = Math.round(img.height * sc);
-              cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
-              resolve(cv.toDataURL('image/jpeg', 0.82));
-            };
-            img.src = rd.result;
-          };
-          rd.readAsDataURL(f);
+      if (!files.length) return;
+      if (files.length > room) { toast('Only ' + MAX_PHOTOS + ' photos fit in one balloon'); files = files.slice(0, room); }
+      var left = files.length;
+      files.forEach(function (f) {
+        photoScaled(f, 900, function (url, why) {
+          if (url && editPhotos.length < MAX_PHOTOS) editPhotos.push(url);
+          else if (!url) toast(photoWhyText(why));
+          left--;
+          if (left > 0) return;
+          renderEditPhotos();
+          if (editPhotos.length) chime(940, 0.35, 0.06);
         });
-      });
-      Promise.all(jobs).then(function (urls) {
-        urls.forEach(function (u) { if (u && editPhotos.length < MAX_PHOTOS) editPhotos.push(u); });
-        renderEditPhotos(); inp.value = '';
-        chime(940, 0.35, 0.06);
       });
     });
   })();
@@ -7482,7 +7545,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   function readHead() { return { apikey: cloud.key }; }   /* public read: no session at all */
   function cloudBase() { return cloud.url.replace(/\/+$/, '') + '/rest/v1/bs_state'; }
   /* the one write path: server verifies my rights, then stores the merged row */
-  async function rpc(name, args) {
+  async function rpc(name, args, retried) {
     /* never hang a write on a token refresh: if this device already holds a
        session, send it. A 401 below triggers the refresh path. A refresh request
        that stalls used to freeze every single write (avatars, comments, hearts)
@@ -7499,7 +7562,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       authForget();
       /* one silent retry with a fresh session, so a stale token costs a single
          round trip instead of a dead screen */
-      if (await authEnsure()) return rpc(name, args);
+      if (!retried && (await authEnsure())) return rpc(name, args, true);
     }
     return { ok: r.ok, status: r.status, body: j || {} };
   }
