@@ -1113,7 +1113,7 @@ window.addEventListener('error', function (ev) {
     </div>
     <div class="prow">
       <div class="lbl"><span>Balloons</span><b id="densVal">1000</b></div>
-      <input type="range" id="densRange" min="50" max="1000" step="10" value="1000">
+      <input type="range" id="densRange" min="50" max="2000" step="10" value="1000">
     </div>
     <div class="prow">
       <div class="lbl"><span>Haze</span><b id="fogVal">12</b></div>
@@ -8930,7 +8930,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       set.str.dispose();
     });
     ambientSets = [];
-    var cap = LEAN ? 420 : 1000;
+    var cap = 2000;
     var target = Math.max(0, Math.min(cap, state.density) - state.balloons.length);
     ambientCount = target;
     if (!target) return;
@@ -8970,7 +8970,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
         var data = [];
         for (var i = 0; i < nb; i++) {
           skyPos(p);
-          var sc = (1.15 + Math.random() * 1.25) * (state.density > 800 ? 0.86 : 1);
+          var sc = (1.15 + Math.random() * 1.25) * (state.density > 1500 ? 0.78 : (state.density > 800 ? 0.86 : 1));
           var d = { x: p.x, y: p.y, z: p.z, s: sc, vy: 0.28 + Math.random() * 0.8,
                     ph: Math.random() * 6.28, sw: 0.3 + Math.random() * 0.45, rot: Math.random() * 6.28 };
           data.push(d);
@@ -9009,7 +9009,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
         if (a.y > 50) {
           skyPos(a);
           a.y = -14 - Math.random() * 6;
-          a.s = (1.15 + Math.random() * 1.25) * (state.density > 800 ? 0.86 : 1);
+          a.s = (1.15 + Math.random() * 1.25) * (state.density > 1500 ? 0.78 : (state.density > 800 ? 0.86 : 1));
         }
         /* never let a balloon fill the lens: respawn anything hugging the camera */
         var dxc = a.x - camera.position.x, dyc = a.y - camera.position.y, dzc = a.z - camera.position.z;
@@ -9088,10 +9088,10 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   var densRange = $('densRange');
   try {
     var savedD = +(localStorage.getItem('balloonsky.density.v2') || 0);
-    if (savedD >= 50 && savedD <= 1000) { state.density = savedD; densRange.value = savedD; $('densVal').textContent = savedD; }
+    if (savedD >= 50 && savedD <= 2000) { state.density = savedD; densRange.value = savedD; $('densVal').textContent = savedD; }
   } catch (e) {}
   densRange.addEventListener('input', function () {
-    state.density = Math.max(50, Math.min(1000, +densRange.value));
+    state.density = Math.max(50, Math.min(2000, +densRange.value));
     $('densVal').textContent = state.density;
   });
   densRange.addEventListener('change', function () {
