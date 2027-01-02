@@ -2381,7 +2381,8 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     /* never swallow the tap: a visitor still gets a picker, and the photo is kept
        on this device under a local profile until they sign in */
     showPickPanel('avatar', 'Change your photo');
-    askSystemPicker('avatar');
+    pickLog(pickCaps());
+    askFileSystemPicker('avatar').then(function (ok) { if (!ok) askSystemPicker('avatar'); });
     if (!me && !(auth && auth.uid)) setTimeout(function () { toast('This photo stays on this device until you sign up'); }, 60);
   });
   /* a visitor has no shared profile yet: the photo is kept on this device under a
@@ -4968,6 +4969,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     $('pickTitle').textContent = title || 'Choose a photo';
     $('pickHint').textContent = 'The file box answers "No file selected" in this browser, so use one of the two buttons: shoot with the camera, or copy a photo in Photos and paste it below.';
     pickStatus('', '');
+    setTimeout(function () { try { pickLog(pickCaps()); } catch (e) {} }, 30);
     p.classList.add('show');
     /* the class alone was not enough: the sheet styles kept their own transform on
        this node, so the panel stayed parked below the fold with nothing visible */
@@ -4989,6 +4991,33 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     if (!f) { pickStatus('The phone handed over no file — tap the box again, or use Take a photo.', 'bad'); return; }
     takePhoto(f, '');
   });
+  /* What this browser can actually do — printed in the panel, so the answer is
+     never a guess: the file dialog, the newer file-system picker, clipboard and
+     camera are four different mechanisms and a webview may have only some. */
+  function pickCaps() {
+    var hasDialog = !!(document.createElement('input').type === 'file');
+    var hasFs = typeof window.showOpenFilePicker === 'function';
+    var hasClip = !!(navigator.clipboard && navigator.clipboard.read);
+    var hasCam = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+    return 'dialogs:' + (hasDialog ? 'yes' : 'no') + ' · filepicker:' + (hasFs ? 'yes' : 'no')
+      + ' · clipboard:' + (hasClip ? 'yes' : 'no') + ' · camera:' + (hasCam ? 'yes' : 'no');
+  }
+  async function askFileSystemPicker(mode) {
+    try {
+      var handles = await window.showOpenFilePicker({ multiple: false, types: [
+        { description: 'Photos', accept: { 'image/*': ['.jpg', '.jpeg', '.png', '.heic', '.webp', '.gif'] } }
+      ] });
+      if (!handles || !handles.length) { pickLog('filepicker: nothing chosen'); return false; }
+      var f = await handles[0].getFile();
+      pickLog('filepicker: ' + f.name + ' ' + Math.round((f.size || 0) / 1024) + ' KB');
+      pickMode = mode;
+      takePhoto(f, '');
+      return true;
+    } catch (err) {
+      pickLog('filepicker: ' + (err && err.name || 'error'));
+      return false;
+    }
+  }
   /* A fresh input, created on the tap and attached straight to <body>: a few
      Android webviews refuse to raise the picker for an input that lives inside a
      fixed, transformed sheet, but accept one that sits in the plain document. */
@@ -5043,7 +5072,8 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       return;
     }
     showPickPanel('post', 'Add a photo to this balloon');
-    askSystemPicker('post');
+    pickLog(pickCaps());
+    askFileSystemPicker('post').then(function (ok) { if (!ok) askSystemPicker('post'); });
   });
 
   fileInput.addEventListener('change', function () {
@@ -6321,7 +6351,8 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     btn.addEventListener('click', function () {
       if (editPhotos.length >= MAX_PHOTOS) { toast('Five photos per balloon, that is all it carries'); return; }
       showPickPanel('edit', 'Add a photo to this balloon');
-      askSystemPicker('edit');
+      pickLog(pickCaps());
+      askFileSystemPicker('edit').then(function (ok) { if (!ok) askSystemPicker('edit'); });
     });
     inp.addEventListener('change', function () {
       var files = Array.prototype.slice.call(inp.files || []);
