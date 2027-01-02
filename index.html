@@ -540,6 +540,13 @@
     background:rgba(255,255,255,.96);box-shadow:0 18px 50px rgba(6,30,58,.34),inset 0 1px 0 #fff;
     transition:transform .34s var(--spring);border:1px solid rgba(255,255,255,.9)}
   .pickpanel.show{transform:translateX(-50%) translateY(0)}
+  .pp-row{display:flex;gap:8px;margin-top:10px}
+  .pp-btn{flex:1;padding:10px 12px;border-radius:13px;border:1px solid rgba(23,58,88,.22);
+    background:rgba(255,255,255,.9);color:#173a58;font:700 12.5px Quicksand,sans-serif;cursor:pointer}
+  .pp-btn:active{transform:scale(.98)}
+  .pp-log{margin-top:8px;font:500 10.5px ui-monospace,Menlo,monospace;color:#93a6b6;
+    white-space:pre-wrap;max-height:72px;overflow:auto;line-height:1.45}
+  #pickVideo{width:100%;border-radius:16px;margin-top:10px;background:#0b1a2a}
   .pp-status{margin-top:10px;font-size:11.5px;line-height:1.5;color:#5e7c94;min-height:15px}
   .pp-status.bad{color:#c0273f;font-weight:700}
   .pp-status.good{color:#1d7a54;font-weight:700}
@@ -1131,7 +1138,13 @@ window.addEventListener('error', function (ev) {
     <h4 id="pickTitle">Choose a photo</h4>
     <p id="pickHint">If the picker did not open, tap the box below — that one is the real file control.</p>
     <input type="file" id="pickNative" accept="image/*">
+    <div class="pp-row">
+      <button class="pp-btn" id="pickCam" type="button">Take a photo</button>
+      <button class="pp-btn" id="pickShot" type="button" hidden>Shoot</button>
+    </div>
+    <video id="pickVideo" playsinline muted hidden></video>
     <div class="pp-status" id="pickStatus"></div>
+    <div class="pp-log" id="pickLog"></div>
   </div>
 
   <div class="mask" id="mask"></div>
@@ -2581,6 +2594,88 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     if (!el) return;
     el.textContent = text || '';
     el.className = 'pp-status' + (kind ? ' ' + kind : '');
+  }
+  /* a visible log of what the phone actually handed over: if the picker closes
+     with nothing, this line says so instead of leaving the screen mute */
+  function pickLog(msg) {
+    var el = $('pickLog');
+    if (!el) return;
+    var t = new Date().toTimeString().slice(0, 8);
+    el.textContent = ('[' + t + '] ' + msg + '\n' + el.textContent).slice(0, 600);
+  }
+  var camStream = null;
+  function stopCam() {
+    if (camStream) { try { camStream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {} camStream = null; }
+    var v = $('pickVideo'); if (v) { v.hidden = true; try { v.srcObject = null; } catch (e) {} }
+    var sh = $('pickShot'); if (sh) sh.hidden = true;
+  }
+  $('pickCam').addEventListener('click', async function () {
+    pickLog('camera requested');
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      pickLog('camera: not available in this browser');
+      pickStatus('This browser has no camera access — use the file box above.', 'bad');
+      return;
+    }
+    try {
+      /* a camera that never answers must not become another silent wait */
+      camStream = await Promise.race([
+        navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false }),
+        new Promise(function (_, rej) { setTimeout(function () { rej({ name: 'TimeoutError' }); }, 9000); })
+      ]);
+      var v = $('pickVideo');
+      v.srcObject = camStream; v.hidden = false;
+      try { await v.play(); } catch (e) {}
+      $('pickShot').hidden = false;
+      pickLog('camera live — tap Shoot');
+      pickStatus('Frame it and tap Shoot.', '');
+    } catch (err) {
+      pickLog('camera failed: ' + (err && err.name || 'unknown'));
+      if (err && err.name === 'TimeoutError') {
+        pickStatus('The camera did not answer — use the file box above instead.', 'bad');
+        return;
+      }
+      pickStatus('Camera was refused (' + (err && err.name || 'error') + '). Allow camera for this page, or use the file box.', 'bad');
+    }
+  });
+  $('pickShot').addEventListener('click', function () {
+    var v = $('pickVideo');
+    if (!v || !v.videoWidth) { pickLog('shoot: no frame yet'); return; }
+    var sc = Math.min(1, 900 / Math.max(v.videoWidth, v.videoHeight));
+    var cv = document.createElement('canvas');
+    cv.width = Math.round(v.videoWidth * sc);
+    cv.height = Math.round(v.videoHeight * sc);
+    cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height);
+    var url = cv.toDataURL('image/jpeg', 0.82);
+    pickLog('shot captured ' + url.length + ' chars');
+    stopCam();
+    takePhoto({ name: 'camera.jpg', size: (url.length * 3) / 4 }, url);
+  });
+  function takePhoto(meta, readyUrl) {
+    pickStatus('Reading ' + meta.name + '…');
+    function done(url, why) {
+      if (url) { pickStatus('Added ✓', 'good'); pickLog('stored ' + url.length + ' chars'); setTimeout(hidePickPanel, 650); }
+      else { pickStatus(photoWhyText(why), 'bad'); pickLog('failed: ' + why); toast(photoWhyText(why)); }
+    }
+    if (readyUrl) {
+      /* already encoded by the camera path — just place it */
+      if (pickMode === 'avatar') { applyAvatar(readyUrl); done(readyUrl, ''); return; }
+      if (pickMode === 'edit') { if (editPhotos.length < MAX_PHOTOS) { editPhotos.push(readyUrl); renderEditPhotos(); chime(940, .35, .06); } done(readyUrl, ''); return; }
+      if (pendingPhotos.length < MAX_PHOTOS) { pendingPhotos.push(readyUrl); renderThumbs(); chime(940, .35, .06); }
+      done(readyUrl, '');
+      return;
+    }
+    if (pickMode === 'avatar') { photoFromFile(meta, function (u, w) { if (u) applyAvatar(u); done(u, w); }); return; }
+    if (pickMode === 'edit') {
+      photoScaled(meta, 900, function (u, w) {
+        if (u && editPhotos.length < MAX_PHOTOS) { editPhotos.push(u); renderEditPhotos(); chime(940, .35, .06); }
+        done(u, w);
+      });
+      return;
+    }
+    photoScaled(meta, 900, function (u, w) {
+      if (u && pendingPhotos.length < MAX_PHOTOS) { pendingPhotos.push(u); renderThumbs(); chime(940, .35, .06); }
+      done(u, w);
+    });
   }
   $('avatarFile').addEventListener('change', function (e) {
     var f = e.target.files && e.target.files[0];
@@ -4827,46 +4922,17 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     if (!p) return;
     p.style.transform = 'translateX(-50%) translateY(140%)';
     p.classList.remove('show');
+    try { stopCam(); } catch (e) {}
   }
   $('pickClose').addEventListener('click', hidePickPanel);
   $('pickNative').addEventListener('change', function (e) {
-    var f = e.target.files && e.target.files[0];
-    if (!f) { pickStatus('No file came through from the phone — tap the box again.', 'bad'); return; }
-    /* the control keeps the file name on screen: it used to be cleared the moment
-       it arrived, so the box said "No file selected" again while the photo was
-       still being decoded, and that read as "nothing happened" */
-    pickStatus('Reading ' + f.name + ' (' + Math.max(1, Math.round((f.size || 0) / 1024)) + ' KB)…');
-    function done(url, why) {
-      if (url) {
-        pickStatus('Added ✓', 'good');
-        setTimeout(hidePickPanel, 650);
-      } else {
-        pickStatus(photoWhyText(why), 'bad');
-        toast(photoWhyText(why));
-      }
-    }
-    if (pickMode === 'avatar') {
-      photoFromFile(f, function (url, why) {
-        if (url) applyAvatar(url);
-        done(url, why);
-      });
-      return;
-    }
-    if (pickMode === 'edit') {
-      if (editPhotos.length >= MAX_PHOTOS) { pickStatus('Five photos per balloon, that is all it carries', 'bad'); return; }
-      photoScaled(f, 900, function (url, why) {
-        if (url && editPhotos.length < MAX_PHOTOS) { editPhotos.push(url); renderEditPhotos(); chime(940, .35, .06); }
-        done(url, why);
-      });
-      return;
-    }
-    if (pendingPhotos.length >= MAX_PHOTOS) { pickStatus('Five photos per balloon, that is all it carries', 'bad'); return; }
-    photoScaled(f, 900, function (url, why) {
-      if (url && pendingPhotos.length < MAX_PHOTOS) { pendingPhotos.push(url); renderThumbs(); chime(940, .35, .06); }
-      done(url, why);
-    });
+    var list = e.target.files;
+    pickLog('change fired: ' + ((list && list.length) || 0) + ' file(s)'
+      + (list && list[0] ? ', ' + list[0].name + ' ' + Math.round((list[0].size || 0) / 1024) + ' KB' : ''));
+    var f = list && list[0];
+    if (!f) { pickStatus('The phone handed over no file — tap the box again, or use Take a photo.', 'bad'); return; }
+    takePhoto(f, '');
   });
-
   $('addPhoto').addEventListener('click', function () {
     if (pendingPhotos.length >= MAX_PHOTOS) {
       toast('Five photos per balloon, that is all it carries');
