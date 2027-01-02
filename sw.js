@@ -1,5 +1,5 @@
 /* Balloon Sky service worker — the sky opens even with no signal */
-const V = 'balloon-sky-v1';
+const V = 'balloon-sky-v2';
 const SHELL = [
   './',
   './index.html',
@@ -58,5 +58,29 @@ self.addEventListener('fetch', (e) => {
       c.put(req, fresh.clone());
     }
     return fresh;
+  })());
+});
+
+/* ---- share target: a photo shared from the Photos app lands here ----------
+   The system file picker inside some in-app browsers never hands a file back to
+   the page, but the OS share sheet talks to the service worker instead. The file
+   is parked in the cache and the page collects it on boot. */
+self.addEventListener('fetch', (e) => {
+  const req = e.request;
+  if (req.method !== 'POST') return;
+  const url = new URL(req.url);
+  if (!url.pathname.endsWith('/share-target')) return;
+  e.respondWith((async () => {
+    try {
+      const form = await req.formData();
+      const file = form.get('photo');
+      if (file && file.size) {
+        const c = await caches.open(V + '-share');
+        await c.put('/__shared-photo', new Response(file, {
+          headers: { 'content-type': file.type || 'image/jpeg', 'x-name': encodeURIComponent(file.name || 'photo.jpg') }
+        }));
+      }
+    } catch (err) { /* fall through to the app either way */ }
+    return Response.redirect('./index.html?shared=photo', 303);
   })());
 });

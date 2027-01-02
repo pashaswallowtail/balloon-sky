@@ -2381,6 +2381,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     /* never swallow the tap: a visitor still gets a picker, and the photo is kept
        on this device under a local profile until they sign in */
     showPickPanel('avatar', 'Change your photo');
+    askSystemPicker('avatar');
     if (!me && !(auth && auth.uid)) setTimeout(function () { toast('This photo stays on this device until you sign up'); }, 60);
   });
   /* a visitor has no shared profile yet: the photo is kept on this device under a
@@ -4988,13 +4989,61 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     if (!f) { pickStatus('The phone handed over no file — tap the box again, or use Take a photo.', 'bad'); return; }
     takePhoto(f, '');
   });
+  /* A fresh input, created on the tap and attached straight to <body>: a few
+     Android webviews refuse to raise the picker for an input that lives inside a
+     fixed, transformed sheet, but accept one that sits in the plain document. */
+  function askSystemPicker(mode) {
+    var inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = 'image/*';
+    /* no capture attribute: that would jump straight to the camera, and the
+       camera already has its own button — this one is for the gallery */
+    inp.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;';
+    inp.addEventListener('change', function () {
+      var f = inp.files && inp.files[0];
+      pickLog('native picker: ' + ((inp.files && inp.files.length) || 0) + ' file(s)');
+      if (!f) { pickStatus('The phone handed over no file — try Take a photo or Paste a photo.', 'bad'); }
+      else { pickMode = mode; takePhoto(f, ''); }
+      try { document.body.removeChild(inp); } catch (e) {}
+    });
+    document.body.appendChild(inp);
+    try { inp.click(); } catch (e) { pickLog('native picker: click refused'); }
+    setTimeout(function () { try { if (inp.parentNode) inp.parentNode.removeChild(inp); } catch (e) {} }, 90000);
+  }
+  /* a photo shared from the Photos app arrives through the service worker */
+  async function collectSharedPhoto() {
+    if (!('caches' in window)) return;
+    if (location.search.indexOf('shared=photo') < 0) return;
+    try {
+      var names = await caches.keys();
+      for (var i = 0; i < names.length; i++) {
+        if (names[i].indexOf('-share') < 0) continue;
+        var c = await caches.open(names[i]);
+        var res = await c.match('/__shared-photo');
+        if (!res) continue;
+        var blob = await res.blob();
+        await c.delete('/__shared-photo');
+        var f = new File([blob], 'shared.jpg', { type: blob.type || 'image/jpeg' });
+        var go = function () {
+          pickMode = 'post';
+          takePhoto(f, '');
+        };
+        if (pendingPhotos.length >= MAX_PHOTOS) return;
+        go();
+        toast('Photo shared in — add your note and release it');
+        return;
+      }
+    } catch (e) {}
+  }
+  setTimeout(function () { try { collectSharedPhoto(); } catch (e) {} }, 2500);
+
   $('addPhoto').addEventListener('click', function () {
     if (pendingPhotos.length >= MAX_PHOTOS) {
       toast('Five photos per balloon, that is all it carries');
       return;
     }
     showPickPanel('post', 'Add a photo to this balloon');
-    try { fileInput.click(); } catch (e) {}
+    askSystemPicker('post');
   });
 
   fileInput.addEventListener('change', function () {
@@ -6272,7 +6321,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     btn.addEventListener('click', function () {
       if (editPhotos.length >= MAX_PHOTOS) { toast('Five photos per balloon, that is all it carries'); return; }
       showPickPanel('edit', 'Add a photo to this balloon');
-      try { inp.click(); } catch (e) {}
+      askSystemPicker('edit');
     });
     inp.addEventListener('change', function () {
       var files = Array.prototype.slice.call(inp.files || []);
