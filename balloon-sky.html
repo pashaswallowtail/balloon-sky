@@ -2491,10 +2491,12 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       return c.toDataURL('image/jpeg', q) || '';
     } catch (e) { return ''; }
   }
+  var LEAN = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
   function shrinkSquare(src, w, h) {
     /* the phone stores a small square, but it is allowed to be a good one: the
        server cap is 900,000 characters, so 512px at high quality still fits */
-    var sizes = [512, 448, 384, 320, 256, 192], qs = [0.92, 0.86, 0.78, 0.68], out = '', i, j;
+    var sizes = LEAN ? [384, 320, 256, 192] : [512, 448, 384, 320, 256, 192], qs = [0.92, 0.86, 0.78, 0.68], out = '', i, j;
     for (i = 0; i < sizes.length; i++) {
       for (j = 0; j < qs.length; j++) {
         out = encodeSquare(src, w, h, sizes[i], qs[j]);
@@ -2504,7 +2506,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     return out && out.length < 860000 ? out : '';
   }
   function photoFromFile(f, cb) {
-    var done = false, timer = setTimeout(function () { land('', 'timeout'); }, 12000);
+    var done = false, timer = setTimeout(function () { land('', 'timeout'); }, 22000);
     function land(url, why) {
       if (done) return;
       if (!url && why) {
@@ -2534,7 +2536,11 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       img.src = url;
     }
     if (window.createImageBitmap) {
-      window.createImageBitmap(f).then(function (bmp) {
+      /* ask the decoder itself to shrink a huge shot: a 48-megapixel JPEG will
+         otherwise run the phone out of memory before the canvas ever sees it */
+      var big = null;
+      try { big = window.createImageBitmap(f, { resizeWidth: 1024, resizeHeight: 1024, resizeQuality: 'high' }); } catch (e) { big = null; }
+      (big || window.createImageBitmap(f)).then(function (bmp) {
         var out = shrinkSquare(bmp, bmp.width, bmp.height);
         try { if (bmp.close) bmp.close(); } catch (e) {}
         if (out) land(out, ''); else legacy();
@@ -2560,7 +2566,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     } catch (e) { cb(''); }
   }
   function photoScaled(f, maxSide, cb) {
-    maxSide = maxSide || 1600;
+    maxSide = Math.min(maxSide || 1600, LEAN ? 1200 : 1600);
     var done = false, timer = setTimeout(function () { land('', 'timeout'); }, 12000);
     function land(url, why) {
       if (done) return;
@@ -2604,7 +2610,9 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       img.src = url;
     }
     if (window.createImageBitmap) {
-      window.createImageBitmap(f).then(function (bmp) {
+      var bigP = null;
+      try { bigP = window.createImageBitmap(f, { resizeWidth: maxSide, resizeHeight: maxSide, resizeQuality: 'high' }); } catch (e) { bigP = null; }
+      (bigP || window.createImageBitmap(f)).then(function (bmp) {
         var out = encode(bmp, bmp.width, bmp.height);
         try { if (bmp.close) bmp.close(); } catch (e) {}
         if (out) land(out, ''); else legacy();
@@ -2612,7 +2620,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     } else legacy();
   }
   function photoWhyText(why) {
-    if (why === 'timeout') return 'That photo took too long to open — try a smaller one';
+    if (why === 'timeout') return 'This device ran out of memory opening that photo — use Take a photo, or a smaller image';
     if (why === 'decode') return 'This browser could not read that format (iPhone HEIC often does this) — take a screenshot of it and use that, or set Camera → Formats → Most Compatible';
     return 'That photo is too large — try a smaller one';
   }
@@ -2728,6 +2736,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     takePhoto({ name: 'camera.jpg', size: (url.length * 3) / 4 }, url);
   });
   function takePhoto(meta, readyUrl) {
+    pickLog((meta.name || 'photo') + ' \u00b7 ' + (meta.type || '?') + ' \u00b7 ' + Math.round((meta.size || 0) / 1024) + ' KB');
     pickStatus('Reading ' + meta.name + '…');
     function done(url, why) {
       if (url) { pickStatus('Added ✓', 'good'); pickLog('stored ' + url.length + ' chars'); setTimeout(hidePickPanel, 650); }
@@ -5107,6 +5116,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     /* each file lands on its own: a broken or oversized shot is reported and the
        rest still attach, instead of one silent promise holding the whole composer */
     var left = files.length;
+    pickLog(files.map(function (f) { return f.name + ' \u00b7 ' + (f.type || '?') + ' \u00b7 ' + Math.round((f.size || 0) / 1024) + ' KB'; }).join(' | '));
     pickStatus('Reading ' + (files[0].name || 'photo') + '…');
     files.forEach(function (f) {
       photoScaled(f, 1600, function (url, why) {
