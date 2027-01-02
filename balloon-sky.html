@@ -530,6 +530,11 @@
 
   /* ---------- post card ---------- */
   .post-head{display:flex;align-items:center;gap:12px;padding:6px 20px 12px;flex:none}
+  /* the tap has to land on the real <input>, not on a scripted click: in-app
+     webviews ignore a click() on a hidden file input, so the control sits
+     invisibly on top of its button and receives the touch directly */
+  .filewrap{position:relative;overflow:hidden}
+  .filebare{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:0;border:0;padding:0;margin:0}
   .filehide{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);pointer-events:none}
   .avatar{border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:700;
     box-shadow:0 4px 14px rgba(8,34,64,.22),inset 0 -8px 16px rgba(0,0,0,.16),inset 0 1px 0 rgba(255,255,255,.45)}
@@ -1112,12 +1117,13 @@ window.addEventListener('error', function (ev) {
     <div class="sheet-body">
       <textarea id="postText" maxlength="140" placeholder="What's under your sky right now?"></textarea>
       <div class="media-row">
-        <label class="add-photo" id="addPhoto" for="fileInput" role="button" tabindex="0">
+        <button class="add-photo" id="addPhoto" type="button">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3" y="4.5" width="18" height="15" rx="3.5"/><circle cx="8.5" cy="10" r="1.6"/><path d="M4 17l5-4.5 4 3.2 3-2.6 4 3.9"/>
           </svg>
           Photo
-        </label>
+        </button>
+        <input type="file" id="fileInput" accept="image/*" multiple class="filehide">
         <span class="photo-count" id="photoCount">0 / 5</span>
         <button class="add-photo" id="doodleBtn" type="button">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1125,7 +1131,6 @@ window.addEventListener('error', function (ev) {
           </svg>
           Doodle
         </button>
-        <input type="file" id="fileInput" accept="image/*" multiple hidden>
       </div>
       <div class="thumbs" id="thumbs" hidden></div>
       <div class="pvwrap">
@@ -1348,10 +1353,10 @@ window.addEventListener('error', function (ev) {
         <div class="set-row">
           <div class="big" id="setAv"></div>
           <div>
-            <label class="set-btn" id="avatarPick" for="avatarFile">Upload a photo</label>
+            <label class="set-btn filewrap" id="avatarPick">Upload a photo<input type="file" id="avatarFile" accept="image/*" class="filebare"></label>
             <button class="set-btn ghost" id="avatarClear">Remove</button>
             <div class="set-note">Square images look best. Stored with your account.</div>
-            <input type="file" id="avatarFile" accept="image/*" class="filehide">
+            
           </div>
         </div>
       </div>
@@ -1498,8 +1503,8 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     <div class="sheet-body">
       <textarea id="editText" maxlength="140" placeholder="Say something else…" style="width:100%;height:110px;resize:none;border:1px solid rgba(255,255,255,.7);border-radius:20px;padding:14px 16px;font:500 14.5px Quicksand,sans-serif;color:#173a58;outline:none;background:rgba(255,255,255,.72)"></textarea>
       <div class="edit-photos" id="editPhotos"></div>
-      <label class="ed-addph" id="editAddPhoto" for="editFileInput" role="button" tabindex="0">＋ Add photo</label>
-      <input type="file" id="editFileInput" accept="image/*" multiple hidden>
+      <button class="ed-addph" id="editAddPhoto" type="button">＋ Add photo</button>
+      <input type="file" id="editFileInput" accept="image/*" multiple class="filehide">
       <div class="ed-look">
         <div class="ed-line"><span class="ed-lab">Colour</span><div class="ed-sws" id="edColors"></div></div>
         <div class="ed-line"><span class="ed-lab">Shape</span><div class="ed-chips" id="edShapes"></div></div>
@@ -2327,21 +2332,17 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   $('mSettings').addEventListener('click', function () { if (!requireLogin('open settings')) return; openSettings(); });
   /* the label opens the file dialog natively, so nothing has to call .click()
      (a hidden input's dialog is refused inside most in-app webviews) */
-  $('avatarPick').addEventListener('click', function (e) {
-    if (!me && !(auth && auth.uid)) {
-      e.preventDefault();
-      toast('Release a balloon first — then you can add a photo');
-      return;
-    }
-    if (!me) toast('This photo stays on this device until you sign up');
+  $('avatarPick').addEventListener('click', function () {
+    /* never swallow the tap: a visitor still gets the picker, and the photo is
+       kept on this device under a local profile until they sign in */
+    if (!me && !(auth && auth.uid)) setTimeout(function () { toast('This photo stays on this device until you sign up'); }, 60);
   });
   /* a visitor has no shared profile yet: the photo is kept on this device under a
      guest profile, which is never pushed to the row (the cloud stays free of
      "Anonymous" accounts). Signing up turns it into a real profile photo. */
   function avatarOwner() {
     if (me) return me.id;
-    var uid = auth && auth.uid;
-    if (!uid) return null;
+    var uid = (auth && auth.uid) || ('g-' + deviceFingerprint());
     db.users[uid] = db.users[uid] || { id: uid, name: 'Anonymous', color: '#8aa6bd', sky: 'day',
       avatar: null, guest: true, created: Date.now(), upd: Date.now() };
     db.users[uid].guest = true;
@@ -4734,13 +4735,12 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     updatePhotoUI();
   }
 
-  $('addPhoto').addEventListener('click', function (e) {
-    /* the label opens the picker by itself — a display:none input clicked from
-       script is refused by in-app webviews, which is why nothing ever opened */
+  $('addPhoto').addEventListener('click', function () {
     if (pendingPhotos.length >= MAX_PHOTOS) {
-      e.preventDefault();
       toast('Five photos per balloon, that is all it carries');
+      return;
     }
+    try { fileInput.click(); } catch (e) { toast('This browser will not open the photo picker'); }
   });
 
   fileInput.addEventListener('change', function () {
@@ -4755,6 +4755,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     /* each file lands on its own: a broken or oversized shot is reported and the
        rest still attach, instead of one silent promise holding the whole composer */
     var left = files.length;
+    toast('Preparing photo…');
     files.forEach(function (f) {
       photoScaled(f, 900, function (url, why) {
         if (url && pendingPhotos.length < MAX_PHOTOS) pendingPhotos.push(url);
@@ -6013,14 +6014,9 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
   (function bindEditPhotos() {
     var btn = $('editAddPhoto'), inp = $('editFileInput');
     if (!btn || !inp) return;
-    btn.addEventListener('click', function (e) {
-      if (editPhotos.length >= MAX_PHOTOS) {
-        e.preventDefault();
-        toast('Five photos per balloon, that is all it carries');
-        return;
-      }
-      /* the label (for="editFileInput") opens the picker in every browser,
-         including in-app webviews that refuse a scripted click */
+    btn.addEventListener('click', function () {
+      if (editPhotos.length >= MAX_PHOTOS) { toast('Five photos per balloon, that is all it carries'); return; }
+      try { inp.click(); } catch (e) { toast('This browser will not open the photo picker'); }
     });
     inp.addEventListener('change', function () {
       var files = Array.prototype.slice.call(inp.files || []);
