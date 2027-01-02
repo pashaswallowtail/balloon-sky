@@ -2492,21 +2492,23 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     } catch (e) { return ''; }
   }
   function shrinkSquare(src, w, h) {
-    var sizes = [192, 128, 96, 72], qs = [0.82, 0.72, 0.62], out = '', i, j;
+    /* the phone stores a small square, but it is allowed to be a good one: the
+       server cap is 900,000 characters, so 512px at high quality still fits */
+    var sizes = [512, 448, 384, 320, 256, 192], qs = [0.92, 0.86, 0.78, 0.68], out = '', i, j;
     for (i = 0; i < sizes.length; i++) {
       for (j = 0; j < qs.length; j++) {
         out = encodeSquare(src, w, h, sizes[i], qs[j]);
-        if (out && out.length < 90000) return out;
+        if (out && out.length < 700000) return out;
       }
     }
-    return out && out.length < 850000 ? out : '';
+    return out && out.length < 860000 ? out : '';
   }
   function photoFromFile(f, cb) {
     var done = false, timer = setTimeout(function () { land('', 'timeout'); }, 12000);
     function land(url, why) {
       if (done) return;
       if (!url && why) {
-        rawDataUrl(f, function (raw) {
+        rawDataUrl(f, 860000, function (raw) {
           if (done) return;
           done = true;
           clearTimeout(timer);
@@ -2546,23 +2548,24 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
      webviews refuse canvas or bitmap decoding of an otherwise perfectly good
      photo; the <img> that displays it can still render it, so the balloon keeps
      its picture instead of dropping it with a "could not read" message. */
-  function rawDataUrl(f, cb) {
+  function rawDataUrl(f, cap, cb) {
     try {
       var fr = new FileReader();
       fr.onload = function () {
         var raw = String(fr.result || '');
-        cb(/^data:image\//.test(raw) && raw.length < 820000 ? raw : '');
+        cb(/^data:image\//.test(raw) && raw.length < (cap || 820000) ? raw : '');
       };
       fr.onerror = function () { cb(''); };
       fr.readAsDataURL(f);
     } catch (e) { cb(''); }
   }
   function photoScaled(f, maxSide, cb) {
+    maxSide = maxSide || 1600;
     var done = false, timer = setTimeout(function () { land('', 'timeout'); }, 12000);
     function land(url, why) {
       if (done) return;
       if (!url && why) {
-        rawDataUrl(f, function (raw) {
+        rawDataUrl(f, 1850000, function (raw) {
           if (done) return;
           done = true;
           clearTimeout(timer);
@@ -2583,8 +2586,8 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
         var ctx = cv.getContext('2d');
         if (!ctx) return '';
         ctx.drawImage(src, 0, 0, cv.width, cv.height);
-        var out = cv.toDataURL('image/jpeg', 0.82);
-        return out && out.length < 700000 ? out : '';
+        var out = cv.toDataURL('image/jpeg', 0.88);
+        return out && out.length < 1850000 ? out : '';
       } catch (e) { return ''; }
     }
     function legacy() {
@@ -2740,13 +2743,13 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     }
     if (pickMode === 'avatar') { photoFromFile(meta, function (u, w) { if (u) applyAvatar(u); done(u, w); }); return; }
     if (pickMode === 'edit') {
-      photoScaled(meta, 900, function (u, w) {
+      photoScaled(meta, 1600, function (u, w) {
         if (u && editPhotos.length < MAX_PHOTOS) { editPhotos.push(u); renderEditPhotos(); chime(940, .35, .06); }
         done(u, w);
       });
       return;
     }
-    photoScaled(meta, 900, function (u, w) {
+    photoScaled(meta, 1600, function (u, w) {
       if (u && pendingPhotos.length < MAX_PHOTOS) { pendingPhotos.push(u); renderThumbs(); chime(940, .35, .06); }
       done(u, w);
     });
@@ -4982,7 +4985,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     var p = $('pickPanel');
     if (!p) return;
     $('pickTitle').textContent = title || 'Choose a photo';
-    $('pickHint').textContent = 'The file box answers "No file selected" in this browser, so use one of the two buttons: shoot with the camera, or copy a photo in Photos and paste it below.';
+    $('pickHint').textContent = 'Any size photo is fine — it is resized before saving. If the file box answers "No file selected", use Take a photo or copy the photo in Photos and paste it below.';
     pickStatus('', '');
     setTimeout(function () { try { pickLog(pickCaps()); } catch (e) {} }, 30);
     p.classList.add('show');
@@ -5106,7 +5109,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
     var left = files.length;
     pickStatus('Reading ' + (files[0].name || 'photo') + '…');
     files.forEach(function (f) {
-      photoScaled(f, 900, function (url, why) {
+      photoScaled(f, 1600, function (url, why) {
         if (url && pendingPhotos.length < MAX_PHOTOS) pendingPhotos.push(url);
         else if (!url) { pickStatus(photoWhyText(why), 'bad'); toast(photoWhyText(why)); }
         left--;
@@ -6377,7 +6380,7 @@ create policy "bs write" on bs_state for all using (true) with check (true);</co
       if (files.length > room) { toast('Only ' + MAX_PHOTOS + ' photos fit in one balloon'); files = files.slice(0, room); }
       var left = files.length;
       files.forEach(function (f) {
-        photoScaled(f, 900, function (url, why) {
+        photoScaled(f, 1600, function (url, why) {
           if (url && editPhotos.length < MAX_PHOTOS) editPhotos.push(url);
           else if (!url) toast(photoWhyText(why));
           left--;
